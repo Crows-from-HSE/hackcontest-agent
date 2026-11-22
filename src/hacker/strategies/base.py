@@ -105,6 +105,23 @@ class Session:
             # A brute-force oracle cannot handle big inputs: let a crash/TL count alone.
             trust_crash=big and not ctx.oracle_is_reference,
         )
+        if (
+            not res.is_counter_test
+            and res.reason.startswith("reference failed: TL")
+            and self._peer_oracle is not None
+            and oracle is not self._peer_oracle
+        ):
+            # The brute force is too slow for this input: ask the peers instead of dropping it.
+            oracle = self._peer_oracle
+            res = judge(
+                test,
+                oracle,
+                self.wrong,
+                validator=ctx.validate,
+                time_limit=ctx.task.time_limit,
+                checker=ctx.checker,
+                answer_unique=ctx.answer_unique,
+            )
         if res.is_counter_test and res.ref is None:
             self._sanity_check_crash(test, res)
         elif res.is_counter_test and res.reason == "WA" and oracle is not self._peer_oracle:

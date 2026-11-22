@@ -352,3 +352,24 @@ def test_progress_lists_runs(tmp_path):
     out = progress(tmp_path / "runs")
     assert "e1" in out and "1/1" in out and "ГОТОВО" in out
     assert "e2" in out and "идёт" in out
+
+
+def test_peers_take_over_when_brute_times_out(tmp_path):
+    from hacker.analysis import TaskContext
+    from hacker.judge import ConsensusOracle
+    from hacker.runner import Solution
+    from hacker.strategies.base import Session
+
+    def py(code):
+        return Solution.from_code(code, ".py")
+
+    task = Task.load(EXAMPLE)  # time_limit 1.0 → brute gets 3 s
+    slow = [py(f"import time\ntime.sleep(5)  # {i}\n") for i in range(2)]
+    peers = [py(f"a, b = map(int, input().split())\nprint(a + b)  # {i}\n") for i in range(3)]
+    ctx = TaskContext(
+        task=task, workdir=tmp_path, validator_trusted=True, oracle=ConsensusOracle(slow)
+    )
+    s = Session(ctx=ctx, wrong=py("print(0)\n"), llm=FakeLLM([]), peers=peers)
+    res = s.check("2 3\n", "t")
+    assert res.is_counter_test and res.reason == "WA"
+    assert s.attempts[-1].oracle.startswith("peers")
