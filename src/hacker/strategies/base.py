@@ -66,7 +66,7 @@ class Session:
 
     def out_of_budget(self) -> bool:
         return (
-            self.found is not None
+            self.found_test is not None
             or time.perf_counter() - self.started > self.budget.seconds
             or len(self.attempts) >= self.budget.judge_runs
         )
@@ -111,6 +111,12 @@ class Session:
         if res.is_counter_test:
             self.found, self.found_test, self.found_by = res, test, origin
         return res
+
+    def submit_unverified(self, test: str, origin: str) -> None:
+        """Baseline only: accept a test without any local check."""
+        if self.found_test is None:
+            self.found_test, self.found_by = normalize_test(test), origin
+            self.attempts.append(Attempt(origin, "unverified", True, len(test)))
 
     def feedback(self, res: JudgeResult | None, test: str | None) -> str:
         """Human-readable judge report for the LLM feedback loop."""

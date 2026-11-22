@@ -59,6 +59,8 @@ class Agent:
         self.parallel = parallel
 
     def prepare(self, task) -> TaskContext:
+        if self.order == ["naive"]:  # the baseline uses no analysis at all
+            return TaskContext(task=task, workdir=self.workdir / task.name)
         return self.analyzer.analyze(task, self.workdir / task.name)
 
     def hack(self, ctx: TaskContext, wrong_path: Path) -> HackResult:
@@ -77,10 +79,10 @@ class Agent:
         result = HackResult(
             task=ctx.task.name,
             wrong=wrong_path.name,
-            found=found is not None,
+            found=session.found_test is not None,
             test=session.found_test,
             strategy=session.found_by,
-            verdict=found.reason if found else None,
+            verdict=found.reason if found else ("unverified" if session.found_test else None),
             llm_calls=session.llm_calls,
             candidates=len(session.attempts),
             seconds=round(time.perf_counter() - start, 2),

@@ -165,3 +165,11 @@ def test_peers_hack_without_brute_or_generator(tmp_path):
     assert res.found and res.strategy == "mutate"
     assert all(a.oracle.startswith("peers") for a in res.attempts if a.counter)
     assert 10**18 in boundary_values(Task.load(task_dir).statement)
+
+
+def test_naive_baseline_submits_without_checks(tmp_path):
+    llm = FakeLLM(["```\n2147483647 1\n```"])
+    agent = Agent(llm, strategies=["naive"], workdir=tmp_path / "w", parallel=1)
+    summary = evaluate(agent, [Task.load(EXAMPLE)], "naive", tmp_path / "runs")
+    assert llm.stats.calls == 1  # no analysis for the baseline
+    assert summary["claimed"] == 1 and summary["hacked"] == 1

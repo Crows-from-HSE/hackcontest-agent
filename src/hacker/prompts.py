@@ -190,3 +190,15 @@ Analyse its time complexity and which input structure makes it do the most work 
 specific value patterns, sorted/anti-sorted order, star/line graphs, many equal keys, anti-hash
 values). Write a Python 3 program that PRINTS that input; it must use the maximum sizes allowed
 and satisfy all constraints. Briefly explain, then one ```python block."""
+
+NAIVE = """Find a test on which this solution is wrong.
+
+PROBLEM STATEMENT:
+{statement}
+
+SOLUTION ({lang}):
+```
+{code}
+```
+
+Answer with the test input only, in one ``` block."""
