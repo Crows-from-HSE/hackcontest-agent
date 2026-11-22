@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from typing import Protocol
 
 from hacker.analysis import TaskContext, normalize_test
-from hacker.judge import JudgeResult, judge
+from hacker.judge import JudgeResult, PeerOracle, judge
 from hacker.llm import LLM
 from hacker.runner import Solution
 
@@ -23,6 +23,7 @@ class Attempt:
     result: str
     counter: bool
     size: int
+    oracle: str = ""
 
 
 @dataclass
@@ -38,7 +39,22 @@ class Session:
     found: JudgeResult | None = None
     found_test: str | None = None
     found_by: str | None = None
+    peers: list[Solution] = field(default_factory=list)
     _seen: set[int] = field(default_factory=set)
+    _peer_oracle: PeerOracle | None = None
+
+    def __post_init__(self) -> None:
+        if len(self.peers) >= 3:
+            self._peer_oracle = PeerOracle(self.peers, self.ctx.checker, min_agree=3)
+
+    def oracle_for(self, big: bool):
+        """Reference > brute consensus (small tests) > unanimous peers > nothing."""
+        ctx = self.ctx
+        if ctx.oracle_is_reference:
+            return ctx.oracle
+        if big:
+            return self._peer_oracle
+        return ctx.oracle or self._peer_oracle
 
     @property
     def code(self) -> str:
@@ -77,9 +93,10 @@ class Session:
         self._seen.add(h)
         ctx = self.ctx
         big = len(test) > 20_000
+        oracle = self.oracle_for(big)
         res = judge(
             test,
-            ctx.oracle,
+            oracle,
             self.wrong,
             validator=ctx.validate,
             time_limit=ctx.task.time_limit,
@@ -88,7 +105,9 @@ class Session:
             # A brute-force oracle cannot handle big inputs: let a crash/TL count alone.
             trust_crash=big and not ctx.oracle_is_reference,
         )
-        self.attempts.append(Attempt(origin, res.reason, res.is_counter_test, len(test)))
+        self.attempts.append(
+            Attempt(origin, res.reason, res.is_counter_test, len(test), getattr(oracle, "name", ""))
+        )
         if res.is_counter_test:
             self.found, self.found_test, self.found_by = res, test, origin
         return res

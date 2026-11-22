@@ -121,3 +121,47 @@ def test_slow_brute_is_not_rejected_on_big_sample(tmp_path):
         ctx = TaskContext(task=task, workdir=tmp_path, samples=[("1000000000\n", "1000000000\n")])
         an = Analyzer(FakeLLM(lambda m, b=brute: b), sample_tl=0.5)
         assert (an._brute(ctx, 0, "brute-force", "x") is not None) == expect
+
+
+def test_peer_oracle_unanimity():
+    from hacker.judge import PeerOracle
+    from hacker.runner import Solution
+
+    def py(code, name):
+        return Solution.from_code(code, ".py", name=name)
+
+    good = [py(f"x = int(input())\nprint(x * 2)  # {i}\n", f"p{i}.py") for i in range(3)]
+    crash = py("raise SystemExit(1)\n", "crash.py")
+    odd = py("x = int(input())\nprint(x * 2 + (x == 5))\n", "odd.py")
+    assert PeerOracle([*good, crash]).run("4\n", 2.0).stdout.strip() == "8"
+    assert not PeerOracle([*good, odd]).run("5\n", 2.0).ok  # split → refuse
+    assert not PeerOracle([good[0], crash, crash]).run("4\n", 2.0).ok  # too few finished
+
+
+def test_peers_hack_without_brute_or_generator(tmp_path):
+    """Weak-model scenario: no brute, no generator — mutate + peers still find the bug."""
+    import shutil
+
+    from hacker.strategies.basic import boundary_values
+
+    task_dir = tmp_path / "task"
+    shutil.copytree(EXAMPLE, task_dir)
+    for i in range(3):
+        (task_dir / f"wrong_peer{i}.py").write_text(
+            f"a, b = map(int, input().split())\nprint(a + b)  # peer {i}\n"
+        )
+
+    def weak(messages):
+        text = messages[-1]["content"]
+        if "describe its INPUT" in text:
+            return SPEC
+        return "I cannot do this."  # no code: no brute, no generator, no test programs
+
+    agent = Agent(FakeLLM(weak), strategies=["mutate"], workdir=tmp_path / "w", parallel=1)
+    task = Task.load(task_dir)
+    ctx = agent.prepare(task)
+    assert ctx.oracle is None and ctx.generator is None
+    res = agent.hack(ctx, task_dir / "wrong_overflow.cpp")
+    assert res.found and res.strategy == "mutate"
+    assert all(a.oracle.startswith("peers") for a in res.attempts if a.counter)
+    assert 10**18 in boundary_values(Task.load(task_dir).statement)

@@ -131,11 +131,13 @@ class TaskContext:
     spec: dict = field(default_factory=dict)
     spec_text: str = ""
     validator: Solution | None = None
-    validator_trusted: bool = False
+    validator_trusted: bool = False  # accepts every sample
+    validator_strict: bool = False  # also rejects garbage / out-of-range input
     brutes: list[Solution] = field(default_factory=list)
     oracle: Oracle | None = None
     oracle_is_reference: bool = False
     generator: Solution | None = None
+    gen_profiles: list[str] = field(default_factory=list)
     checker: Checker = tokens_equal
     answer_unique: bool = True
     notes: list[str] = field(default_factory=list)
@@ -152,7 +154,7 @@ class TaskContext:
         return "" if res.ok else (res.stderr.strip()[-300:] or f"exit code {res.returncode}")
 
     def generate(self, seed: int, profile: str) -> str | None:
-        if self.generator is None:
+        if self.generator is None or (self.gen_profiles and profile not in self.gen_profiles):
             return None
         res = self.generator.run("", 10.0, args=[str(seed), profile])
         if not res.ok or not res.stdout.strip():
@@ -164,6 +166,8 @@ class TaskContext:
             "samples": len(self.samples),
             "validator": bool(self.validator),
             "validator_trusted": self.validator_trusted,
+            "validator_strict": self.validator_strict,
+            "gen_profiles": self.gen_profiles,
             "brutes": [b.name for b in self.brutes],
             "oracle": getattr(self.oracle, "name", None),
             "oracle_is_reference": self.oracle_is_reference,
@@ -197,7 +201,10 @@ class Analyzer:
 
     def ask_code(self, prompt: str, tag: str, sample: int = 0, history=None) -> tuple[str, str]:
         messages = [*(history or []), {"role": "user", "content": prompt}]
-        answer = self.llm.chat(messages, system=prompts.SYSTEM, tag=tag, sample=sample)
+        temperature = None if sample == 0 else 0.7  # retries: don't echo the same code
+        answer = self.llm.chat(
+            messages, system=prompts.SYSTEM, tag=tag, sample=sample, temperature=temperature
+        )
         return answer, extract_code(answer, "python") or ""
 
     # --- steps -----------------------------------------------------------------------
@@ -234,52 +241,59 @@ class Analyzer:
             ctx.answer_unique = True  # tolerance checker makes the comparison meaningful
 
     def build_validator(self, ctx: TaskContext, attempts: int = 3) -> None:
+        """Hard requirement: accept every sample. Strictness (rejecting garbage) is soft:
+        one extra attempt, then the validator is used anyway and the gap is noted."""
         if ctx.task.validator is not None:
             ctx.validator = Solution(ctx.task.validator, name="validator(human)")
-            ctx.validator_trusted = True
+            ctx.validator_trusted = ctx.validator_strict = True
             return
         prompt = prompts.VALIDATOR.format(statement=ctx.task.statement, spec=ctx.spec_text)
-        prompt += "\nOn a violation print the reason to stderr before exiting."
         history: list = []
-        best: Solution | None = None
+        lenient: tuple[Solution, str] | None = None
         for attempt in range(attempts):
             answer, code = self.ask_code(prompt, "validator", sample=attempt, history=history)
             if not code:
                 problem = "the answer contained no ```python block"
             else:
                 sol = Solution.from_code(code, ".py", name="validator.py")
-                problem = self._validator_problem(sol, ctx)
+                hard, problem = self._validator_problem(sol, ctx)
                 if problem is None:
-                    ctx.validator, ctx.validator_trusted = sol, True
+                    ctx.validator, ctx.validator_trusted, ctx.validator_strict = sol, True, True
                     (ctx.workdir / "validator.py").write_text(code)
                     return
-                if "rejects sample" not in problem:
-                    best = sol  # accepts samples, just too lenient
+                if not hard:
+                    lenient = (sol, code)
+                    if attempt >= 1:
+                        break  # good enough: accepts samples, just lenient
             history += [
                 {"role": "user", "content": prompt},
                 {"role": "assistant", "content": answer},
             ]
             prompt = prompts.VALIDATOR_FIX.format(problem=problem, code=code)
-        if best is not None:
-            ctx.validator = best
-            ctx.notes.append("validator accepts samples but failed strictness checks")
+        if lenient is not None:
+            ctx.validator, ctx.validator_trusted = lenient[0], True
+            (ctx.workdir / "validator.py").write_text(lenient[1])
+            ctx.notes.append("validator accepts samples but is lenient on garbage input")
         else:
             ctx.notes.append("no validator accepting the samples: constraints are NOT checked")
 
-    def _validator_problem(self, sol: Solution, ctx: TaskContext) -> str | None:
+    def _validator_problem(self, sol: Solution, ctx: TaskContext) -> tuple[bool, str | None]:
+        """(is_hard_failure, problem). Empty input is rejected by the session itself."""
         for inp, _ in ctx.samples:
             res = sol.run(inp, 10.0)
             if not res.ok:
                 why = res.stderr.strip()[-300:] or f"exit code {res.returncode}"
-                return f"it rejects sample input which is valid:\n{inp}\nreason: {why}"
-        bad_inputs = ["", "abc def\n"]
+                return True, (
+                    f"it rejects a sample input which is valid:\n{inp}\nreason: {why}\n"
+                    "Check only the constraints from the Input section; do not solve the problem."
+                )
+        bad_inputs = ["abc def\n"]
         if ctx.samples:
-            huge = re.sub(r"\d+", "1000000000000000000000", ctx.samples[0][0])
-            bad_inputs.append(huge)
+            bad_inputs.append(re.sub(r"\d+", "1000000000000000000000", ctx.samples[0][0]))
         for bad in bad_inputs:
             if sol.run(bad, 10.0).ok:
-                return f"it accepts an invalid input:\n{bad!r}"
-        return None
+                return False, f"it accepts an invalid input:\n{bad!r}"
+        return False, None
 
     def build_oracle(self, ctx: TaskContext) -> None:
         if self.use_reference and ctx.task.reference is not None:
@@ -337,18 +351,22 @@ class Analyzer:
         return None
 
     def build_generator(self, ctx: TaskContext, attempts: int = 3) -> None:
+        """Accepted when at least one small profile works; broken profiles are skipped."""
         prompt = prompts.GENERATOR.format(statement=ctx.task.statement, spec=ctx.spec_text)
         history: list = []
         for attempt in range(attempts):
             answer, code = self.ask_code(prompt, "generator", sample=attempt, history=history)
-            if not code:
-                continue
-            gen = Solution.from_code(code, ".py", name="gen.py")
-            problem = self._generator_problem(gen, ctx)
-            if problem is None:
-                ctx.generator = gen
-                (ctx.workdir / "gen.py").write_text(code)
-                return
+            if code:
+                gen = Solution.from_code(code, ".py", name="gen.py")
+                working, problem = self._generator_profiles(gen, ctx)
+                if working:
+                    ctx.generator, ctx.gen_profiles = gen, working
+                    (ctx.workdir / "gen.py").write_text(code)
+                    if problem:
+                        ctx.notes.append(f"generator: only profiles {working} work")
+                    return
+            else:
+                problem = "the answer contained no ```python block"
             history += [
                 {"role": "user", "content": prompt},
                 {"role": "assistant", "content": answer},
@@ -356,27 +374,35 @@ class Analyzer:
             prompt = f"Your generator is wrong: {problem}\nFix it. Answer with one ```python block."
         ctx.notes.append("no working generator")
 
-    def _generator_problem(self, gen: Solution, ctx: TaskContext) -> str | None:
-        for profile in SMALL_PROFILES:
-            bad = 0
-            for seed in range(1, 6):
-                res = gen.run("", 10.0, args=[str(seed), profile])
+    def _generator_profiles(self, gen: Solution, ctx: TaskContext) -> tuple[list[str], str | None]:
+        working: list[str] = []
+        first_problem: str | None = None
+        for profile in GEN_PROFILES:
+            seeds = range(1, 6) if profile != "max" else range(1, 2)
+            bad, problem = 0, None
+            for seed in seeds:
+                res = gen.run("", 20.0, args=[str(seed), profile])
                 if not res.ok or not res.stdout.strip():
-                    return (
+                    problem = (
                         f"`python3 gen.py {seed} {profile}` failed: {res.verdict} "
                         f"{res.stderr.strip()[-300:]}"
                     )
+                    break
                 test = normalize_test(res.stdout)
                 err = ctx.validation_error(test) if ctx.validator_trusted else ""
                 if err:
                     bad += 1
-                    example = (test[:400], err)
-            if bad >= 3:
-                return (
-                    f"profile {profile!r} produced invalid inputs, e.g.\n{example[0]}\n"
-                    f"validator says: {example[1]}"
-                )
-        return None
+                    problem = (
+                        f"profile {profile!r} produced an invalid input, e.g.\n{test[:400]}\n"
+                        f"validator says: {err}"
+                    )
+            if problem is None or (bad and bad * 2 < len(seeds) and "failed" not in problem):
+                working.append(profile)
+            elif first_problem is None:
+                first_problem = problem
+        if not any(p in working for p in SMALL_PROFILES):
+            return [], first_problem
+        return working, first_problem
 
     # --- entry point -----------------------------------------------------------------
 

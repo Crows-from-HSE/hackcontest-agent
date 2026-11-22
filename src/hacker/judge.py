@@ -113,6 +113,38 @@ class ConsensusOracle:
         return first
 
 
+class PeerOracle:
+    """Expected output = the unanimous output of the OTHER wrong solutions of the task.
+
+    Every wrong solution fails only on some inputs, so on a random input the peers usually
+    agree. We require at least `min_agree` peers to finish and all finished peers to agree;
+    a peer that crashes or times out is ignored (it is wrong there). Any split → refuse.
+    Peers are usually fast, so this oracle also works on big tests where a brute force can't.
+    """
+
+    def __init__(self, peers: Sequence[Solution], checker: Checker = tokens_equal, min_agree=3):
+        self.peers = list(peers)
+        self.checker = checker
+        self.min_agree = min_agree
+        self.name = f"peers({len(self.peers)}, min {min_agree})"
+
+    def run(self, stdin: str, time_limit: float) -> RunResult:
+        agreed: RunResult | None = None
+        count = 0
+        for peer in self.peers:
+            res = peer.run(stdin, time_limit)
+            if not res.ok:
+                continue
+            if agreed is None:
+                agreed = res
+            elif not self.checker(stdin, agreed.stdout, res.stdout):
+                return RunResult(Verdict.RE, stderr="peers disagree")
+            count += 1
+        if agreed is None or count < self.min_agree:
+            return RunResult(Verdict.RE, stderr=f"only {count} peers finished")
+        return agreed
+
+
 @dataclass
 class JudgeResult:
     is_counter_test: bool
