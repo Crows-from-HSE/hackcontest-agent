@@ -339,3 +339,15 @@ def test_peer_veto_against_wrong_brute_consensus(tmp_path):
     s2 = Session(ctx=ctx, wrong=py("print(6)\n"), llm=FakeLLM([]), peers=right[1:])
     ctx.oracle = ConsensusOracle(right[:2])
     assert s2.check("2 3\n", "t").is_counter_test
+
+
+def test_progress_lists_runs(tmp_path):
+    from hacker.evaluate import progress
+
+    agent = _agent(tmp_path, ["direct"])
+    evaluate(agent, [Task.load(EXAMPLE)], "e1", tmp_path / "runs")
+    (tmp_path / "runs" / "e1.log").write_text("[example] wrong_overflow.cpp: HACKED by direct (WA)\n")
+    (tmp_path / "runs" / "e2.log").write_text("[example] samples: 1\n")
+    out = progress(tmp_path / "runs")
+    assert "e1" in out and "1/1" in out and "ГОТОВО" in out
+    assert "e2" in out and "идёт" in out

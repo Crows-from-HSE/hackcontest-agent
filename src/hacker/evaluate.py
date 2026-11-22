@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -42,6 +43,9 @@ def evaluate(
 ) -> dict:
     out = out_root / name
     out.mkdir(parents=True, exist_ok=True)
+    (out / "plan.json").write_text(
+        json.dumps({"tasks": len(tasks), "pairs": sum(len(t.wrongs) for t in tasks)})
+    )
     rows: list[dict] = []
     started = time.perf_counter()
     llm_before = agent.llm.stats.as_dict()
@@ -160,3 +164,36 @@ def report(paths: list[Path]) -> str:
                 f"| {row['candidates']} | {why[:80]} |"
             )
     return "\n".join(lines)
+
+
+_DONE_RE = re.compile(r"^\[(\S+)\] (\S+): (HACKED|not hacked)", re.M)
+
+
+def progress(runs_root: Path, only_active: bool = False) -> str:
+    """One line per run: done/planned pairs, claimed hacks, last log line, graded result."""
+    lines = []
+    for log in sorted(runs_root.glob("*.log"), key=lambda p: p.stat().st_mtime):
+        name = log.stem
+        d = runs_root / name
+        text = log.read_text(errors="replace")
+        done = _DONE_RE.findall(text)
+        claimed = sum(1 for *_, v in done if v == "HACKED")
+        plan = d / "plan.json"
+        total = json.loads(plan.read_text())["pairs"] if plan.exists() else "?"
+        results = d / "results.json"
+        age = time.time() - log.stat().st_mtime
+        if results.exists():
+            s = json.loads(results.read_text())["summary"]
+            state = (
+                f"ГОТОВО: подтверждено {s['hacked']}/{s['pairs']} ({s['hack_rate']:.0%}), "
+                f"ложных {s['false_claims']}"
+            )
+        elif age > 1800:
+            state = "остановлен (лог не обновлялся >30 мин)"
+        else:
+            last = [ln for ln in text.splitlines() if ln.startswith("[")][-1:] or [""]
+            state = f"идёт | {last[0][:70]}"
+        if only_active and (results.exists() or age > 1800):
+            continue
+        lines.append(f"{name:18} {len(done):>4}/{total:<4} заявлено {claimed:>4}  {state}")
+    return "\n".join(lines) or "нет прогонов"
