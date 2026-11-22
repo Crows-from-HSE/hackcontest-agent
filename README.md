@@ -92,5 +92,6 @@ pytest
 |---|---|---|
 | Артемий Корнилов | [@Artem-Kornilov-pro](https://github.com/Artem-Kornilov-pro) | |
 | | [@rypleshhh](https://github.com/rypleshhh) | |
+| Neon | [@Neonchik4](https://github.com/Neonchik4) | |
 
 Как работаем вместе: [`CONTRIBUTING.md`](CONTRIBUTING.md).
