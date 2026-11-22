@@ -202,3 +202,21 @@ SOLUTION ({lang}):
 ```
 
 Answer with the test input only, in one ``` block."""
+
+CHECKER = """This problem accepts SEVERAL correct outputs. Write a checker for it in Python 3.
+
+PROBLEM STATEMENT:
+{statement}
+
+Usage: python3 checker.py <input_file> <output_file> <answer_file>
+- input_file: the test input;
+- output_file: the output to check;
+- answer_file: the output of a correct solution. Use it only to learn the optimal value (minimum
+  cost, maximum size, ...) or whether a solution exists at all (e.g. it printed -1).
+
+Verify that output_file is well-formed and satisfies EVERY requirement of the statement, and that
+its value is as good as answer_file's when the problem asks to optimize. If answer_file says there
+is no solution, output_file must say so too. Never crash on malformed output: treat it as wrong.
+Exit 0 if correct; otherwise print the reason to stderr and sys.exit(1).
+
+Answer with one ```python block only."""

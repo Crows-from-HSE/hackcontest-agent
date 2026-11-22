@@ -30,9 +30,20 @@ class Oracle(Protocol):
     def run(self, stdin: str, time_limit: float) -> RunResult: ...
 
 
+_CASELESS = {"yes", "no"}
+
+
 def tokens_equal(_input: str, expected: str, actual: str) -> bool:
-    """Default checker: compare whitespace-separated tokens."""
-    return expected.split() == actual.split()
+    """Default checker: whitespace-separated tokens; YES/Yes/yes are equal, as on Codeforces."""
+    exp, act = expected.split(), actual.split()
+    if exp == act:
+        return True
+    if len(exp) != len(act):
+        return False
+    return all(
+        e == a or (e.lower() == a.lower() and e.lower() in _CASELESS)
+        for e, a in zip(exp, act, strict=True)
+    )
 
 
 def float_checker(eps: float = 1e-6) -> Checker:
@@ -83,6 +94,19 @@ def program_validator(solution: Solution, time_limit: float = 10.0) -> Validator
         return solution.run(test, time_limit).ok
 
     return validate
+
+
+class SafeChecker:
+    """Wrap a generated checker: if it rejects the expected answer against itself, the checker
+    is broken on this input, so we accept (no WA claim) instead of trusting it."""
+
+    def __init__(self, inner: Checker):
+        self.inner = inner
+
+    def __call__(self, test: str, expected: str, actual: str) -> bool:
+        if not self.inner(test, expected, expected):
+            return True
+        return self.inner(test, expected, actual)
 
 
 class ConsensusOracle:
