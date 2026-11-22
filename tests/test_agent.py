@@ -254,3 +254,15 @@ def test_safe_checker_ignores_broken_checker():
 def test_parse_samples_with_word_data():
     st = "Legend.\n\nExample\n\nInput\n\n2\nkzaaa\ncodeforces\n\nOutput\n\n2\n5\n\nNote\n\nText."
     assert parse_samples(st) == [("2\nkzaaa\ncodeforces\n", "2\n5\n")]
+
+
+def test_report_table(tmp_path):
+    from hacker.evaluate import report
+
+    agent = _agent(tmp_path, ["direct"])
+    evaluate(agent, [Task.load(EXAMPLE)], "e1", tmp_path / "runs")
+    naive = Agent(FakeLLM(["```\n1 2\n```"]), strategies=["naive"], workdir=tmp_path / "w2")
+    evaluate(naive, [Task.load(EXAMPLE)], "e0", tmp_path / "runs")
+    table = report([tmp_path / "runs" / "e0", tmp_path / "runs" / "e1"])
+    assert "| e1 | direct | да | 1 / 1 (100%) | +1 |" in table
+    assert "Пропущено" not in table
