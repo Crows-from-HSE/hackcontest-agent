@@ -50,3 +50,8 @@ def test_config_from_env(monkeypatch):
     monkeypatch.setenv("LLM_TEMPERATURE", "0.7")
     cfg = LLMConfig.from_env()
     assert cfg.base_url == "http://x/v1" and cfg.model == "m" and cfg.temperature == 0.7
+
+
+def test_extra_body_from_env(monkeypatch):
+    monkeypatch.setenv("LLM_EXTRA_BODY", '{"thinking": {"type": "disabled"}}')
+    assert LLMConfig.from_env().extra_body == {"thinking": {"type": "disabled"}}
