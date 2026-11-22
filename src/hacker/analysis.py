@@ -510,6 +510,19 @@ class Analyzer:
 
     # --- entry point -----------------------------------------------------------------
 
+    @staticmethod
+    def _describe(ctx: TaskContext, step: str) -> str:
+        if step == "spec":
+            return f"unique={ctx.answer_unique} {shlex.quote(ctx.spec_text[:80])}"
+        if step == "validator":
+            v = ctx
+            return f"{bool(v.validator)} trusted={v.validator_trusted} strict={v.validator_strict}"
+        if step == "checker":
+            return type(ctx.checker).__name__ if ctx.checker is not tokens_equal else "tokens"
+        if step == "oracle":
+            return str(getattr(ctx.oracle, "name", None))
+        return f"{bool(ctx.generator)} profiles={ctx.gen_profiles}"
+
     def analyze(
         self, task: Task, workdir: Path, progress: Callable[[str], None] = log
     ) -> TaskContext:
@@ -517,19 +530,19 @@ class Analyzer:
         ctx = TaskContext(task=task, workdir=workdir)
         ctx.samples = parse_samples(task.statement)
         progress(f"[{task.name}] samples: {len(ctx.samples)}")
-        self.build_spec(ctx)
-        progress(
-            f"[{task.name}] spec: unique={ctx.answer_unique} {shlex.quote(ctx.spec_text[:80])}"
-        )
-        self.build_validator(ctx)
-        progress(f"[{task.name}] validator: {bool(ctx.validator)} trusted={ctx.validator_trusted}")
-        self.build_checker(ctx)
-        if ctx.checker is not tokens_equal:
-            progress(f"[{task.name}] checker: {type(ctx.checker).__name__}")
-        self.build_oracle(ctx)
-        progress(f"[{task.name}] oracle: {getattr(ctx.oracle, 'name', None)}")
-        self.build_generator(ctx)
-        progress(f"[{task.name}] generator: {bool(ctx.generator)}")
+        steps = [
+            ("spec", self.build_spec),
+            ("validator", self.build_validator),
+            ("checker", self.build_checker),
+            ("oracle", self.build_oracle),
+            ("generator", self.build_generator),
+        ]
+        for name, step in steps:
+            try:
+                step(ctx)
+            except Exception as e:  # noqa: BLE001 — e.g. LLM outage: degrade, don't crash
+                ctx.notes.append(f"{name} step failed: {e!r}"[:300])
+            progress(f"[{task.name}] {name}: {self._describe(ctx, name)}")
         (workdir / "context.json").write_text(
             json.dumps({"spec": ctx.spec, **ctx.summary()}, indent=2, ensure_ascii=False)
         )
