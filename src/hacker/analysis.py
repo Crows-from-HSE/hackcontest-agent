@@ -22,7 +22,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from hacker import prompts
-from hacker.judge import Checker, ConsensusOracle, Oracle, float_checker, tokens_equal
+from hacker.judge import (
+    Checker,
+    ConsensusOracle,
+    ExternalChecker,
+    Oracle,
+    SafeChecker,
+    float_checker,
+    tokens_equal,
+)
 from hacker.llm import LLM, extract_code, extract_json
 from hacker.runner import Solution, Verdict
 from hacker.task import Task, allows_any_answer
@@ -100,11 +108,17 @@ def parse_samples_from(statement: str) -> list[tuple[str, str]]:
 
 
 def _looks_like_data(block: str) -> bool:
-    words = block.split()
-    if not words:
+    """False for prose: a line with 4+ words of letters and sentence punctuation.
+
+    Single words ("codeforces"), binary strings and numbers are data.
+    """
+    if not block.split():
         return False
-    alpha_words = sum(1 for w in words if re.fullmatch(r"[A-Za-zА-Яа-яЁё]{3,}[,.;:!?]*\.*", w))
-    return alpha_words / len(words) < 0.5 or len(words) <= 3
+    for line in block.splitlines():
+        words = re.findall(r"[A-Za-zА-Яа-яЁё]{2,}", line)
+        if len(words) >= 4 and re.search(r"[.,;:!?)]\s|[.,;:!?]$", line.strip()):
+            return False
+    return True
 
 
 def _trim_output(out: str) -> str:
@@ -295,6 +309,45 @@ class Analyzer:
                 return False, f"it accepts an invalid input:\n{bad!r}"
         return False, None
 
+    def build_checker(self, ctx: TaskContext, attempts: int = 2) -> None:
+        """Only for problems with several correct outputs: without a checker a mismatch is no
+        proof of WA. Hard requirement: accepts each sample output against itself."""
+        if ctx.answer_unique:
+            return
+        if ctx.task.checker is not None:
+            ctx.checker = SafeChecker(ExternalChecker(Solution(ctx.task.checker, name="checker")))
+            ctx.answer_unique = True
+            return
+        if not ctx.samples:
+            ctx.notes.append("answer not unique, no samples to verify a checker")
+            return
+        prompt = prompts.CHECKER.format(statement=ctx.task.statement)
+        history: list = []
+        for attempt in range(attempts):
+            answer, code = self.ask_code(prompt, "checker", sample=attempt, history=history)
+            if not code:
+                continue
+            ext = ExternalChecker(Solution.from_code(code, ".py", name="checker.py"))
+            problem = None
+            for inp, out in ctx.samples:
+                if not ext(inp, out, out):
+                    problem = f"it rejects the sample output, which is correct:\n{inp}\n---\n{out}"
+                    break
+                if ext(inp, out, "abc\n"):
+                    problem = f"it accepts garbage output 'abc' for input:\n{inp}"
+                    break
+            if problem is None:
+                ctx.checker = SafeChecker(ext)
+                ctx.answer_unique = True  # a real checker makes WA provable again
+                (ctx.workdir / "checker.py").write_text(code)
+                return
+            history += [
+                {"role": "user", "content": prompt},
+                {"role": "assistant", "content": answer},
+            ]
+            prompt = f"Your checker is wrong: {problem}\nFix it. Answer with one ```python block."
+        ctx.notes.append("answer not unique and no working checker: only RE/TL count")
+
     def build_oracle(self, ctx: TaskContext) -> None:
         if self.use_reference and ctx.task.reference is not None:
             ctx.oracle = Solution(ctx.task.reference, name="reference")
@@ -419,6 +472,9 @@ class Analyzer:
         )
         self.build_validator(ctx)
         progress(f"[{task.name}] validator: {bool(ctx.validator)} trusted={ctx.validator_trusted}")
+        self.build_checker(ctx)
+        if ctx.checker is not tokens_equal:
+            progress(f"[{task.name}] checker: {type(ctx.checker).__name__}")
         self.build_oracle(ctx)
         progress(f"[{task.name}] oracle: {getattr(ctx.oracle, 'name', None)}")
         self.build_generator(ctx)

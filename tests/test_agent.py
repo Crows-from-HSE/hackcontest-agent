@@ -173,3 +173,84 @@ def test_naive_baseline_submits_without_checks(tmp_path):
     summary = evaluate(agent, [Task.load(EXAMPLE)], "naive", tmp_path / "runs")
     assert llm.stats.calls == 1  # no analysis for the baseline
     assert summary["claimed"] == 1 and summary["hacked"] == 1
+
+
+ANY_STATEMENT = """Given n (1 <= n <= 100), print any two integers a, b
+with 0 <= a <= b and a + b = n. If there are several answers, print any.
+
+Examples
+
+Input
+
+5
+
+Output
+
+2 3
+"""
+ANY_CHECKER = """```python
+import sys
+n = int(open(sys.argv[1]).read())
+try:
+    a, b = map(int, open(sys.argv[2]).read().split())
+except Exception:
+    sys.exit(1)
+sys.exit(0 if 0 <= a <= b and a + b == n else 1)
+```"""
+
+
+def _any_task(tmp_path):
+    d = tmp_path / "any"
+    d.mkdir()
+    (d / "statement.md").write_text(ANY_STATEMENT)
+    (d / "wrong_1.py").write_text("n = int(input())\nprint(n // 2, n - n // 2 if n != 7 else 0)\n")
+    for i in range(3):  # correct but different answers: peers
+        a = f"({i} if n >= {2 * i} else 0)"
+        (d / f"wrong_p{i}.py").write_text(f"n = int(input())\nprint({a}, n - {a})\n")
+    return Task.load(d)
+
+
+def test_llm_checker_makes_wa_provable_for_print_any(tmp_path):
+    spec = json.dumps(
+        {
+            "input_format": "n",
+            "constraints": ["1 <= n <= 100"],
+            "multitest": False,
+            "answer_unique": False,
+            "float_output": False,
+        }
+    )
+
+    def llm(messages):
+        text = messages[-1]["content"]
+        if "describe its INPUT" in text:
+            return spec
+        if "SEVERAL correct outputs" in text:
+            return ANY_CHECKER
+        if "input validator" in text:
+            return (
+                "```python\nimport sys\nn = int(sys.stdin.read())\n"
+                "sys.exit(0 if 1 <= n <= 100 else 1)\n```"
+            )
+        return "no"
+
+    agent = Agent(FakeLLM(llm), strategies=["mutate"], workdir=tmp_path / "w", parallel=1)
+    task = _any_task(tmp_path)
+    ctx = agent.prepare(task)
+    assert ctx.answer_unique and type(ctx.checker).__name__ == "SafeChecker"
+    res = agent.hack(ctx, task.root / "wrong_1.py")
+    assert res.found and res.test == "7\n"
+    peer = agent.hack(ctx, task.root / "wrong_p1.py")
+    assert not peer.found  # a different but valid answer is not a hack
+
+
+def test_safe_checker_ignores_broken_checker():
+    from hacker.judge import SafeChecker
+
+    broken = SafeChecker(lambda _i, _e, _a: False)  # rejects everything
+    assert broken("1\n", "1\n", "2\n")  # cannot claim WA with a broken checker
+
+
+def test_parse_samples_with_word_data():
+    st = "Legend.\n\nExample\n\nInput\n\n2\nkzaaa\ncodeforces\n\nOutput\n\n2\n5\n\nNote\n\nText."
+    assert parse_samples(st) == [("2\nkzaaa\ncodeforces\n", "2\n5\n")]

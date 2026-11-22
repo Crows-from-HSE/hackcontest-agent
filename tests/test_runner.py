@@ -104,3 +104,9 @@ def test_relative_source_path_works_from_temp_cwd(tmp_path, monkeypatch):
     (tmp_path / "s.py").write_text("print(7)\n")
     monkeypatch.chdir(tmp_path)
     assert Solution(Path("s.py")).run("", 5.0).stdout.strip() == "7"
+
+
+def test_tokens_equal_yes_no_case_insensitive():
+    assert tokens_equal("", "YES\nNO\n", "Yes no")
+    assert not tokens_equal("", "abc", "ABC")
+    assert not tokens_equal("", "YES", "NO")
