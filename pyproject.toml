@@ -10,6 +10,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6"]
+data = ["pyarrow>=15"]
 
 [project.scripts]
 hacker = "hacker.cli:main"

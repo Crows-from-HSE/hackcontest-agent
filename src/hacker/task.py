@@ -1,0 +1,93 @@
+"""Task = problem statement + wrong solutions (+ optional reference and helpers).
+
+Folder layout (see tasks/README.md):
+
+    <task>/
+      statement.md          problem statement (the only thing that is always given)
+      wrong_*.{py,cpp,c}    wrong solutions to hack
+      ref.{py,cpp,c}        reference (optional: the contest may not give it to us)
+      validator.py          human-reviewed validator, stdin → exit 0 if valid (optional)
+      checker.py            testlib-style checker `checker in out ans` (optional)
+      meta.json             time_limit, answer_unique, labels of wrong solutions (optional)
+      tests/NNN.in|.out     known tests — used ONLY for grading, never shown to the agent
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from hacker.runner import LANGS
+
+SOURCE_SUFFIXES = tuple(LANGS)
+
+
+def _find(root: Path, stem: str) -> Path | None:
+    for suffix in SOURCE_SUFFIXES:
+        p = root / f"{stem}{suffix}"
+        if p.exists():
+            return p
+    return None
+
+
+@dataclass
+class Task:
+    name: str
+    root: Path
+    statement: str
+    wrongs: list[Path]
+    reference: Path | None = None
+    validator: Path | None = None
+    checker: Path | None = None
+    time_limit: float = 2.0
+    answer_unique: bool | None = None
+    meta: dict = field(default_factory=dict)
+
+    @classmethod
+    def load(cls, root: Path) -> Task:
+        root = Path(root)
+        statement_path = next(
+            (root / n for n in ("statement.md", "statement.txt") if (root / n).exists()), None
+        )
+        if statement_path is None:
+            raise FileNotFoundError(f"{root}: no statement.md")
+        meta_path = root / "meta.json"
+        meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
+        wrongs = sorted(
+            p for p in root.iterdir() if p.name.startswith("wrong") and p.suffix in SOURCE_SUFFIXES
+        )
+        return cls(
+            name=meta.get("name", root.name),
+            root=root,
+            statement=statement_path.read_text(),
+            wrongs=wrongs,
+            reference=_find(root, "ref"),
+            validator=(root / "validator.py") if (root / "validator.py").exists() else None,
+            checker=(root / "checker.py") if (root / "checker.py").exists() else None,
+            time_limit=float(meta.get("time_limit", 2.0)),
+            answer_unique=meta.get("answer_unique"),
+            meta=meta,
+        )
+
+    def known_tests(self) -> list[tuple[str, str | None]]:
+        """(input, expected output or None) pairs from tests/ — grading only."""
+        d = self.root / "tests"
+        if not d.is_dir():
+            return []
+        out = []
+        for inp in sorted(d.glob("*.in")):
+            ans = inp.with_suffix(".out")
+            out.append((inp.read_text(), ans.read_text() if ans.exists() else None))
+        return out
+
+    def wrong_label(self, wrong: Path) -> dict:
+        return self.meta.get("wrong", {}).get(wrong.name, {})
+
+
+def load_tasks(root: Path) -> list[Task]:
+    """A single task folder, or a folder of task folders."""
+    root = Path(root)
+    if (root / "statement.md").exists():
+        return [Task.load(root)]
+    return [Task.load(p) for p in sorted(root.iterdir()) if (p / "statement.md").exists()]

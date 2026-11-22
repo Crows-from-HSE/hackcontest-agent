@@ -90,3 +90,9 @@ def test_judge_result_keeps_diagnostics():
     res = judge("2 3\n", py("print(5)\n"), py("print(6)\n"), ACCEPT)
     assert res.ref is not None and res.wrong is not None
     assert "wrong=OK" in res.summary()
+
+
+def test_solution_runs_in_temp_dir(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    res = py("open('output.txt', 'w').write('x')\nprint('ok')\n").run("", 5.0)
+    assert res.ok and not (tmp_path / "output.txt").exists()
