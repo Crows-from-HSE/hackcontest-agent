@@ -13,6 +13,7 @@ import datetime as dt
 import json
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from hacker.agent import Agent, HackResult
@@ -36,13 +37,17 @@ def grade(task: Task, wrong: Path, test: str) -> tuple[bool, str]:
     return res.is_counter_test, res.reason
 
 
-def evaluate(agent: Agent, tasks: list[Task], name: str, out_root: Path) -> dict:
+def evaluate(
+    agent: Agent, tasks: list[Task], name: str, out_root: Path, task_parallel: int = 1
+) -> dict:
     out = out_root / name
     out.mkdir(parents=True, exist_ok=True)
     rows: list[dict] = []
     started = time.perf_counter()
     llm_before = agent.llm.stats.as_dict()
-    for task in tasks:
+
+    def run_task(task: Task) -> list[dict]:
+        out_rows = []
         results: list[HackResult] = agent.solve(task, out_dir=out / "answers")
         for r in results:
             row = r.as_dict()
@@ -52,7 +57,13 @@ def evaluate(agent: Agent, tasks: list[Task], name: str, out_root: Path) -> dict
                 row["graded"], row["grade_reason"] = ok, why
             else:
                 row["graded"], row["grade_reason"] = False, "no test"
-            rows.append(row)
+            out_rows.append(row)
+        return out_rows
+
+    # Tasks in parallel share the CPU: keep it small, TL verdicts get noisy under load.
+    with ThreadPoolExecutor(max(1, task_parallel)) as pool:
+        for task_rows in pool.map(run_task, tasks):
+            rows.extend(task_rows)
     llm_after = agent.llm.stats.as_dict()
 
     total = len(rows)
