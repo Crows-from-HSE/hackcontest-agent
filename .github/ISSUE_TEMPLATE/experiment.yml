@@ -1,0 +1,20 @@
+name: Эксперимент
+description: Гипотеза, которую нужно проверить замером
+labels: ["experiment"]
+body:
+  - type: textarea
+    id: hypothesis
+    attributes:
+      label: Гипотеза
+      placeholder: Если добавить стратегию X, найдём больше контр-тестов на задачах с переполнением
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Как меряем
+      placeholder: Набор задач, baseline, метрика
+  - type: textarea
+    id: result
+    attributes:
+      label: Результат

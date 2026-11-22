@@ -1,0 +1,19 @@
+name: Задача
+description: Работа, которую нужно сделать
+labels: ["task"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: Что сделать
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Когда задача считается сделанной
+  - type: dropdown
+    id: area
+    attributes:
+      label: Область
+      options: [агент/стратегии, judge/runner, инфраструктура, эксперименты, защита]
