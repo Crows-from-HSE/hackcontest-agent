@@ -71,6 +71,7 @@ def evaluate(agent: Agent, tasks: list[Task], name: str, out_root: Path) -> dict
         "model": agent.llm.config.model,
         "strategies": agent.order,
         "use_reference": agent.analyzer.use_reference,
+        "use_peers": agent.use_peers,
         "tasks": len(tasks),
         "pairs": total,
         "hacked": hacked,
@@ -99,3 +100,49 @@ def log_row(summary: dict) -> str:
         f"ложных: {summary['false_claims']}, LLM-вызовов: {summary['llm_calls']}, "
         f"{summary['seconds']}s |"
     )
+
+
+def report(paths: list[Path]) -> str:
+    """Markdown comparison of several runs (for experiments/LOG.md and the defense slides)."""
+    runs = []
+    for p in paths:
+        f = p / "results.json" if p.is_dir() else p
+        if f.exists():
+            runs.append(json.loads(f.read_text()))
+    if not runs:
+        return "no results.json found"
+    base = next((r for r in runs if r["summary"]["strategies"] == ["naive"]), runs[0])
+    base_hacked = base["summary"]["hacked"]
+    lines = [
+        "| Эксперимент | Стратегии | Peers | Найдено / всего | Δ к baseline | Ложных | "
+        "LLM-вызовов | Время, с | Кем найдено |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    for r in runs:
+        s = r["summary"]
+        ranked = sorted(s["by_strategy"].items(), key=lambda kv: -kv[1])
+        by = ", ".join(f"{k}: {v}" for k, v in ranked)
+        peers = "да" if s.get("use_peers", True) else "нет"
+        found = f"{s['hacked']} / {s['pairs']} ({s['hack_rate']:.0%})"
+        lines.append(
+            f"| {s['name']} | {','.join(s['strategies'])} | {peers} | {found} "
+            f"| {s['hacked'] - base_hacked:+d} | {s['false_claims']} | {s['llm_calls']} "
+            f"| {s['seconds']:.0f} | {by} |"
+        )
+    # Error analysis on the best run: what was missed, by expected verdict and language.
+    best = max(runs, key=lambda r: r["summary"]["hacked"])
+    missed = [row for row in best["rows"] if not row["graded"]]
+    if missed:
+        lines += ["", f"Пропущено в лучшем прогоне ({best['summary']['name']}): {len(missed)}", ""]
+        lines += [
+            "| Задача | Решение | Ожидаемый вердикт | Попыток | Почему (последний вердикт) |",
+            "|---|---|---|---|---|",
+        ]
+        for row in missed:
+            last = row["attempts"][-1]["result"] if row["attempts"] else "нет кандидатов"
+            why = row["grade_reason"] if row["found"] else last
+            lines.append(
+                f"| {row['task']} | {row['wrong']} | {row['label'].get('verdict', '?')} "
+                f"| {row['candidates']} | {why[:80]} |"
+            )
+    return "\n".join(lines)
