@@ -105,12 +105,31 @@ class Session:
             # A brute-force oracle cannot handle big inputs: let a crash/TL count alone.
             trust_crash=big and not ctx.oracle_is_reference,
         )
+        if res.is_counter_test and res.ref is None:
+            self._sanity_check_crash(test, res)
         self.attempts.append(
             Attempt(origin, res.reason, res.is_counter_test, len(test), getattr(oracle, "name", ""))
         )
         if res.is_counter_test:
             self.found, self.found_test, self.found_by = res, test, origin
         return res
+
+    def _sanity_check_crash(self, test: str, res: JudgeResult) -> None:
+        """RE/TL accepted without an oracle: make sure the input itself is not the problem.
+
+        - without a validator that accepts the samples the input may be invalid → reject;
+        - if every peer wrong solution also fails, the input is almost surely invalid (or
+          beyond any solution) rather than exposing this solution's bug → reject.
+        """
+        if not self.ctx.validator_trusted:
+            res.is_counter_test = False
+            res.reason = f"{res.reason} without oracle and without a validator: not trusted"
+            return
+        if self.peers:
+            tl = self.ctx.task.time_limit
+            if not any(peer.run(test, tl * 2).ok for peer in self.peers):
+                res.is_counter_test = False
+                res.reason = f"{res.reason}, but every peer fails too: input likely invalid"
 
     def submit_unverified(self, test: str, origin: str) -> None:
         """Baseline only: accept a test without any local check."""

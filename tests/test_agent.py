@@ -285,3 +285,33 @@ def test_refine_alternates_fix_and_fresh_resample(tmp_path):
     second, third = llm.prompts[1], llm.prompts[2]
     assert second[-1]["content"] == "fix: prints bad" and len(second) > 2  # in conversation
     assert "IMPORTANT" in third[-1]["content"] and len(third) == 2  # system + fresh prompt
+
+
+def test_crash_without_validator_is_not_trusted(tmp_path):
+    from hacker.analysis import TaskContext
+    from hacker.runner import Solution
+    from hacker.strategies.base import Session
+
+    task = Task.load(EXAMPLE)
+    crash = Solution.from_code("raise SystemExit(1)\n", ".py", name="crash.py")
+    ctx = TaskContext(task=task, workdir=tmp_path)  # no validator, no oracle
+    s = Session(ctx=ctx, wrong=crash, llm=FakeLLM([]))
+    res = s.check("1 2\n", "t")
+    assert not res.is_counter_test and "not trusted" in res.reason
+
+
+def test_crash_when_all_peers_crash_is_rejected(tmp_path):
+    from hacker.analysis import TaskContext
+    from hacker.runner import Solution
+    from hacker.strategies.base import Session
+
+    task = Task.load(EXAMPLE)
+    crash = [Solution.from_code(f"raise SystemExit({i})\n", ".py") for i in range(1, 5)]
+    ok = Solution.from_code("print(1)\n", ".py")
+    ctx = TaskContext(task=task, workdir=tmp_path, validator_trusted=True)
+    big = "1 " * 15000 + "\n"  # big test: crash is judged without an oracle
+    s = Session(ctx=ctx, wrong=crash[0], llm=FakeLLM([]), peers=crash[1:])
+    res = s.check(big, "t")
+    assert not res.is_counter_test and "every peer fails" in res.reason
+    s2 = Session(ctx=ctx, wrong=crash[0], llm=FakeLLM([]), peers=[*crash[1:3], ok])
+    assert s2.check(big, "t").is_counter_test
