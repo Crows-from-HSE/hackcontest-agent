@@ -80,7 +80,10 @@ def evaluate(agent: Agent, tasks: list[Task], name: str, out_root: Path) -> dict
         "false_claims": claimed - hacked,
         "by_strategy": dict(by_strategy),
         "by_expected_verdict": {k: f"{by_label_hit[k]}/{n}" for k, n in by_label.items()},
-        "llm_calls": llm_after["calls"] - llm_before["calls"],
+        # Logical requests, cache hits included: the cost the run would have without a cache.
+        "llm_calls": (llm_after["calls"] + llm_after["cached"])
+        - (llm_before["calls"] + llm_before["cached"]),
+        "llm_calls_uncached": llm_after["calls"] - llm_before["calls"],
         "llm_tokens": (llm_after["prompt_tokens"] + llm_after["completion_tokens"])
         - (llm_before["prompt_tokens"] + llm_before["completion_tokens"]),
         "seconds": round(time.perf_counter() - started, 1),

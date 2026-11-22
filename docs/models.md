@@ -1,0 +1,52 @@
+# Модели для разработки и замеров
+
+До 27 ноября модели ФКН у нас нет, поэтому мерим на двух заменах:
+
+| Модель | Где | Зачем |
+|---|---|---|
+| `glm-5.3-flash` | z.ai, подписка Coding Plan | сильная модель: «потолок» архитектуры, основные замеры |
+| `qwen2.5-coder:7b` | локально через ollama | слабая открытая модель: что архитектура вытягивает без сильной модели |
+
+Конфиги лежат в `.env` и `.env.*`, они в `.gitignore`. Шаблон в `.env.example`.
+
+## GLM (z.ai)
+
+```
+LLM_BASE_URL=https://api.z.ai/api/coding/paas/v4
+LLM_API_KEY=<ключ с подпиской>
+LLM_MODEL=glm-5.3-flash
+LLM_MAX_TOKENS=16000          # рассуждения съедают токены, 4096 мало
+LLM_MAX_CONCURRENCY=3         # больше — ловим 429
+LLM_LOG=experiments/runs/llm-glm.jsonl
+LLM_CACHE=.cache/llm
+```
+
+Запуск с отдельным конфигом и рабочей папкой, чтобы артефакты не смешивались с другими моделями:
+
+```bash
+set -a; source .env.glm; set +a
+hacker eval data/cc_valid --limit 10 --name glm-x --workdir .cache/work-glm-flash
+```
+
+- Эндпоинт `/api/coding/paas/v4` списывает запросы с подписки, `/api/paas/v4` — с баланса.
+- Ключ без подписки и баланса отвечает `1113 Insufficient balance`.
+- Ответ 429 — это лимит частоты запросов. Клиент повторяет запрос с backoff до 120 с, но два параллельных `hacker eval` с 5 парами всё равно упираются в лимит.
+- Рассуждения включены по умолчанию: один ответ идёт 40–130 с, зато качество выше. Отключить можно через `LLM_EXTRA_BODY={"thinking": {"type": "disabled"}}`, тогда ответ идёт 2–3 с.
+
+## qwen2.5-coder:7b (ollama)
+
+```bash
+brew install ollama
+ollama pull qwen2.5-coder:7b
+# Важно: по умолчанию контекст маленький и длинные промпты МОЛЧА обрезаются
+OLLAMA_NUM_PARALLEL=4 OLLAMA_CONTEXT_LENGTH=8192 ollama serve
+```
+
+```
+LLM_BASE_URL=http://localhost:11434/v1
+LLM_API_KEY=ollama
+LLM_MODEL=qwen2.5-coder:7b
+```
+
+- Скорость около 9 токенов в секунду на каждый из 4 параллельных запросов (Apple Silicon, 16 ГБ). Задача из 5 решений идёт 10–30 минут.
+- Частые провалы: валидатор отвергает собственные примеры, генератор падает с RE, два брутфорса ошибаются одинаково. От этого защищают мягкая самопроверка, `refine`, `PeerOracle`, `mutate` и вето соседей.
