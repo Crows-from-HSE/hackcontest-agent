@@ -1,0 +1,119 @@
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import Protocol
+
+from hacker.analysis import TaskContext, normalize_test
+from hacker.judge import JudgeResult, judge
+from hacker.llm import LLM
+from hacker.runner import Solution
+
+
+@dataclass
+class Budget:
+    llm_calls: int = 12
+    seconds: float = 600.0
+    judge_runs: int = 400
+
+
+@dataclass
+class Attempt:
+    origin: str
+    result: str
+    counter: bool
+    size: int
+
+
+@dataclass
+class Session:
+    ctx: TaskContext
+    wrong: Solution
+    llm: LLM
+    budget: Budget = field(default_factory=Budget)
+    max_test_bytes: int = 50 * 1024 * 1024
+    started: float = field(default_factory=time.perf_counter)
+    llm_calls: int = 0
+    attempts: list[Attempt] = field(default_factory=list)
+    found: JudgeResult | None = None
+    found_test: str | None = None
+    found_by: str | None = None
+    _seen: set[int] = field(default_factory=set)
+
+    @property
+    def code(self) -> str:
+        return self.wrong.source.read_text(errors="replace")
+
+    @property
+    def lang(self) -> str:
+        return self.wrong.lang
+
+    def out_of_budget(self) -> bool:
+        return (
+            self.found is not None
+            or time.perf_counter() - self.started > self.budget.seconds
+            or len(self.attempts) >= self.budget.judge_runs
+        )
+
+    def can_call_llm(self) -> bool:
+        return not self.out_of_budget() and self.llm_calls < self.budget.llm_calls
+
+    def chat(self, messages, tag: str, sample: int = 0) -> str:
+        from hacker import prompts
+
+        self.llm_calls += 1
+        return self.llm.chat(messages, system=prompts.SYSTEM, tag=tag, sample=sample)
+
+    def check(self, test: str | None, origin: str) -> JudgeResult | None:
+        """Judge a candidate; remembers the first counter-test. None = skipped."""
+        if test is None or self.found is not None:
+            return None
+        test = normalize_test(test)
+        if len(test) > self.max_test_bytes or not test.strip():
+            return None
+        h = hash(test)
+        if h in self._seen:
+            return None
+        self._seen.add(h)
+        ctx = self.ctx
+        big = len(test) > 20_000
+        res = judge(
+            test,
+            ctx.oracle,
+            self.wrong,
+            validator=ctx.validate,
+            time_limit=ctx.task.time_limit,
+            checker=ctx.checker,
+            answer_unique=ctx.answer_unique,
+            # A brute-force oracle cannot handle big inputs: let a crash/TL count alone.
+            trust_crash=big and not ctx.oracle_is_reference,
+        )
+        self.attempts.append(Attempt(origin, res.reason, res.is_counter_test, len(test)))
+        if res.is_counter_test:
+            self.found, self.found_test, self.found_by = res, test, origin
+        return res
+
+    def feedback(self, res: JudgeResult | None, test: str | None) -> str:
+        """Human-readable judge report for the LLM feedback loop."""
+        if test is None:
+            return "the program did not print a test (it crashed or printed nothing)"
+        if res is None:
+            return "the test was empty, too big or a duplicate of a previous one"
+        if res.valid is False:
+            why = self.ctx.validation_error(test)
+            return f"the test violates the constraints ({why})"
+        shown = test if len(test) < 600 else test[:600] + "...(truncated)"
+        if "reference failed" in res.reason:
+            return f"the reference solution failed on it ({res.reason}); test:\n{shown}"
+        if res.wrong is not None and res.ref is not None:
+            return (
+                f"on this test:\n{shown}\nthe wrong solution printed {res.wrong.stdout[:200]!r} "
+                f"in {res.wrong.time:.2f}s and the correct answer is {res.ref.stdout[:200]!r}"
+            )
+        return f"{res.reason}; test:\n{shown}"
+
+
+class Strategy(Protocol):
+    name: str
+
+    def run(self, session: Session) -> None: ...

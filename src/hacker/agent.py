@@ -1,0 +1,110 @@
+"""Orchestrator: task → shared analysis → strategies per wrong solution → counter-tests."""
+
+from __future__ import annotations
+
+import json
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from hacker.analysis import Analyzer, TaskContext, log
+from hacker.llm import LLM
+from hacker.runner import Solution
+from hacker.strategies import ALL, DEFAULT_ORDER, Session
+from hacker.strategies.base import Attempt, Budget
+
+
+@dataclass
+class HackResult:
+    task: str
+    wrong: str
+    found: bool
+    test: str | None
+    strategy: str | None
+    verdict: str | None
+    llm_calls: int
+    candidates: int
+    seconds: float
+    attempts: list[Attempt] = field(default_factory=list)
+
+    def as_dict(self, with_test: bool = False) -> dict:
+        d = asdict(self)
+        if not with_test:
+            d.pop("test")
+        d["attempts"] = [asdict(a) for a in self.attempts]
+        return d
+
+
+class Agent:
+    def __init__(
+        self,
+        llm: LLM,
+        strategies: list[str] | None = None,
+        budget: Budget | None = None,
+        use_reference: bool = False,
+        workdir: Path = Path(".cache/work"),
+        parallel: int = 5,
+    ):
+        unknown = set(strategies or []) - set(ALL)
+        if unknown:
+            raise ValueError(f"unknown strategies: {sorted(unknown)}; known: {sorted(ALL)}")
+        self.llm = llm
+        self.order = strategies or DEFAULT_ORDER
+        self.budget = budget or Budget()
+        self.analyzer = Analyzer(llm, use_reference=use_reference)
+        self.workdir = workdir
+        self.parallel = parallel
+
+    def prepare(self, task) -> TaskContext:
+        return self.analyzer.analyze(task, self.workdir / task.name)
+
+    def hack(self, ctx: TaskContext, wrong_path: Path) -> HackResult:
+        wrong = Solution(wrong_path)
+        session = Session(ctx=ctx, wrong=wrong, llm=self.llm, budget=self.budget)
+        start = time.perf_counter()
+        for name in self.order:
+            if session.out_of_budget():
+                break
+            try:
+                ALL[name]().run(session)
+            except Exception as e:  # noqa: BLE001 — one broken strategy must not lose the pair
+                ctx.notes.append(f"{wrong_path.name}: strategy {name} crashed: {e!r}")
+        found = session.found
+        result = HackResult(
+            task=ctx.task.name,
+            wrong=wrong_path.name,
+            found=found is not None,
+            test=session.found_test,
+            strategy=session.found_by,
+            verdict=found.reason if found else None,
+            llm_calls=session.llm_calls,
+            candidates=len(session.attempts),
+            seconds=round(time.perf_counter() - start, 2),
+            attempts=session.attempts,
+        )
+        log(
+            f"[{ctx.task.name}] {wrong_path.name}: "
+            + (f"HACKED by {result.strategy} ({result.verdict})" if result.found else "not hacked")
+            + f" — {result.candidates} candidates, {result.llm_calls} LLM calls, {result.seconds}s"
+        )
+        return result
+
+    def solve(self, task, out_dir: Path | None = None) -> list[HackResult]:
+        ctx = self.prepare(task)
+        with ThreadPoolExecutor(max(1, self.parallel)) as pool:
+            results = list(pool.map(lambda w: self.hack(ctx, w), task.wrongs))
+        if out_dir is not None:
+            d = out_dir / task.name
+            d.mkdir(parents=True, exist_ok=True)
+            for r in results:
+                if r.test is not None:
+                    (d / f"{Path(r.wrong).stem}.txt").write_text(r.test)
+            (d / "report.json").write_text(
+                json.dumps(
+                    {"context": ctx.summary(), "results": [r.as_dict() for r in results]},
+                    indent=2,
+                    ensure_ascii=False,
+                )
+            )
+        return results

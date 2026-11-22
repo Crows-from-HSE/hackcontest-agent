@@ -15,12 +15,26 @@ Folder layout (see tasks/README.md):
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from hacker.runner import LANGS
 
 SOURCE_SUFFIXES = tuple(LANGS)
+
+
+ANY_ANSWER_RE = re.compile(
+    r"print any|output any|any of them|any such|any one of|"
+    r"(multiple|several|many) (possible |valid |correct |optimal )?(solutions|answers)|"
+    r"любой из|выведите любое|выведите любой|несколько (возможных |правильных )?(ответов|решений)",
+    re.I,
+)
+
+
+def allows_any_answer(statement: str) -> bool:
+    """Statement says several outputs are accepted → token comparison is not a checker."""
+    return bool(ANY_ANSWER_RE.search(statement))
 
 
 def _find(root: Path, stem: str) -> Path | None:

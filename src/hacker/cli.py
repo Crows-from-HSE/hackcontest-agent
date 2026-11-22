@@ -9,6 +9,7 @@ hacker fetch-cc --split valid --out data/cc                       build CodeCont
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 from hacker.judge import judge, program_validator
@@ -22,6 +23,47 @@ def _cmd_check(args: argparse.Namespace) -> None:
     print(result.summary())
 
 
+def _agent(args: argparse.Namespace):
+    from hacker.agent import Agent
+    from hacker.llm import LLM
+    from hacker.strategies.base import Budget
+
+    strategies = args.strategies.split(",") if args.strategies else None
+    budget = Budget(llm_calls=args.llm_budget, seconds=args.time_budget)
+    return Agent(
+        LLM.from_env(),
+        strategies=strategies,
+        budget=budget,
+        use_reference=args.use_reference,
+        workdir=Path(args.workdir),
+    )
+
+
+def _cmd_solve(args: argparse.Namespace) -> None:
+    from hacker.task import load_tasks
+
+    agent = _agent(args)
+    for task in load_tasks(args.task):
+        results = agent.solve(task, out_dir=Path(args.out))
+        hacked = sum(r.found for r in results)
+        print(f"{task.name}: {hacked}/{len(results)} hacked → {args.out}/{task.name}/")
+    print(json.dumps(agent.llm.stats.as_dict()))
+
+
+def _cmd_eval(args: argparse.Namespace) -> None:
+    from hacker.evaluate import evaluate, log_row
+    from hacker.task import load_tasks
+
+    tasks = load_tasks(args.tasks)
+    if args.only:
+        tasks = [t for t in tasks if t.name in set(args.only.split(","))]
+    tasks = tasks[: args.limit] if args.limit else tasks
+    agent = _agent(args)
+    summary = evaluate(agent, tasks, args.name, Path(args.out))
+    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    print("\nСтрока для experiments/LOG.md:\n" + log_row(summary))
+
+
 def _cmd_fetch(args: argparse.Namespace) -> None:
     from hacker.datasets import BuildConfig, build
 
@@ -29,6 +71,18 @@ def _cmd_fetch(args: argparse.Namespace) -> None:
     results = build(args.split, Path(args.out), cfg)
     ok = sum(r["status"] == "ok" for r in results)
     print(f"built {ok} tasks into {args.out} (looked at {len(results)} problems)")
+
+
+def _agent_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--strategies", help="comma-separated, default: all in default order")
+    p.add_argument("--llm-budget", type=int, default=12, help="LLM calls per pair")
+    p.add_argument("--time-budget", type=float, default=600.0, help="seconds per pair")
+    p.add_argument(
+        "--use-reference",
+        action="store_true",
+        help="let the agent use ref.* as oracle (default: contest-like, no reference)",
+    )
+    p.add_argument("--workdir", default=".cache/work", help="generated validators/brutes/gens")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -42,6 +96,21 @@ def main(argv: list[str] | None = None) -> None:
     check.add_argument("--validator", type=Path, help="program: stdin test → exit 0 if valid")
     check.add_argument("--tl", type=float, default=2.0)
     check.set_defaults(func=_cmd_check)
+
+    solve = sub.add_parser("solve", help="find counter-tests for every wrong solution of a task")
+    solve.add_argument("task", type=Path, help="task folder or folder of tasks")
+    solve.add_argument("--out", default="answers")
+    _agent_args(solve)
+    solve.set_defaults(func=_cmd_solve)
+
+    ev = sub.add_parser("eval", help="offline metric on a task set")
+    ev.add_argument("tasks", type=Path)
+    ev.add_argument("--name", required=True, help="experiment name, e.g. e0-baseline")
+    ev.add_argument("--limit", type=int, default=0)
+    ev.add_argument("--only", help="comma-separated task names")
+    ev.add_argument("--out", default="experiments/runs")
+    _agent_args(ev)
+    ev.set_defaults(func=_cmd_eval)
 
     fetch = sub.add_parser("fetch-cc", help="build offline tasks from DeepMind CodeContests")
     fetch.add_argument("--split", default="valid", choices=["valid", "test", "train"])
