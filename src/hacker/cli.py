@@ -60,7 +60,7 @@ def _cmd_eval(args: argparse.Namespace) -> None:
         tasks = [t for t in tasks if t.name in set(args.only.split(","))]
     tasks = tasks[: args.limit] if args.limit else tasks
     agent = _agent(args)
-    summary = evaluate(agent, tasks, args.name, Path(args.out))
+    summary = evaluate(agent, tasks, args.name, Path(args.out), task_parallel=args.task_parallel)
     print(json.dumps(summary, indent=2, ensure_ascii=False))
     print("\nСтрока для experiments/LOG.md:\n" + log_row(summary))
 
@@ -117,6 +117,7 @@ def main(argv: list[str] | None = None) -> None:
     ev.add_argument("--limit", type=int, default=0)
     ev.add_argument("--only", help="comma-separated task names")
     ev.add_argument("--out", default="experiments/runs")
+    ev.add_argument("--task-parallel", type=int, default=1, help="tasks evaluated at once")
     _agent_args(ev)
     ev.set_defaults(func=_cmd_eval)
 
