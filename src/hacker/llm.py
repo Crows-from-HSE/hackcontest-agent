@@ -35,6 +35,7 @@ class LLMConfig:
     max_retries: int = 3
     log_path: Path | None = None
     cache_dir: Path | None = None
+    extra_body: dict | None = None  # provider-specific params, e.g. {"thinking": {...}}
 
     @classmethod
     def from_env(cls) -> LLMConfig:
@@ -47,6 +48,7 @@ class LLMConfig:
         env = os.environ
         log = env.get("LLM_LOG")
         cache = env.get("LLM_CACHE")
+        extra = env.get("LLM_EXTRA_BODY")
         return cls(
             base_url=env.get("LLM_BASE_URL", ""),
             api_key=env.get("LLM_API_KEY", "") or "none",
@@ -56,6 +58,7 @@ class LLMConfig:
             timeout=float(env.get("LLM_TIMEOUT", "180")),
             log_path=Path(log) if log else None,
             cache_dir=Path(cache) if cache else None,
+            extra_body=json.loads(extra) if extra else None,
         )
 
 
@@ -122,6 +125,7 @@ class LLM:
             messages=messages,
             temperature=temperature,
             max_tokens=max_tokens,
+            extra_body=self.config.extra_body,
         )
         text = resp.choices[0].message.content or ""
         usage = resp.usage
@@ -152,7 +156,9 @@ class LLM:
         mtok = max_tokens or self.config.max_tokens
 
         key = hashlib.sha256(
-            json.dumps([self.config.model, messages, temp, mtok, sample]).encode()
+            json.dumps(
+                [self.config.model, messages, temp, mtok, sample, self.config.extra_body]
+            ).encode()
         ).hexdigest()
         cached = self._cache_get(key)
         if cached is not None:
