@@ -37,6 +37,7 @@ def _agent(args: argparse.Namespace):
         use_reference=args.use_reference,
         workdir=Path(args.workdir),
         use_peers=not args.no_peers,
+        peer_fallback=args.peer_fallback,
     )
 
 
@@ -106,6 +107,11 @@ def _agent_args(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument("--workdir", default=".cache/work", help="generated validators/brutes/gens")
     p.add_argument("--no-peers", action="store_true", help="ablation: no PeerOracle")
+    p.add_argument(
+        "--peer-fallback",
+        action="store_true",
+        help="when the brute force times out, judge the test by peers (off: no gain on hard-25)",
+    )
 
 
 def main(argv: list[str] | None = None) -> None:
