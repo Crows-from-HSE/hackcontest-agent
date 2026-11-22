@@ -1,0 +1,288 @@
+"""LLM client: OpenAI-compatible API (the FKN model, ollama, vLLM, ...).
+
+- config from `.env` (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, optional `LLM_TEMPERATURE`,
+  `LLM_MAX_TOKENS`, `LLM_TIMEOUT`);
+- retries, per-call logging to JSONL, token and call counters (budget for experiments);
+- optional on-disk response cache for reproducible reruns;
+- helpers to pull code / JSON out of free-form answers of small open models
+  (they ignore "answer only with code" and wrap reasoning in <think> tags).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import threading
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+Message = dict[str, str]
+
+
+@dataclass
+class LLMConfig:
+    base_url: str = ""
+    api_key: str = ""
+    model: str = ""
+    temperature: float = 0.2
+    max_tokens: int = 4096
+    timeout: float = 180.0
+    max_retries: int = 3
+    log_path: Path | None = None
+    cache_dir: Path | None = None
+
+    @classmethod
+    def from_env(cls) -> LLMConfig:
+        try:
+            from dotenv import load_dotenv
+
+            load_dotenv()
+        except ImportError:
+            pass
+        env = os.environ
+        log = env.get("LLM_LOG")
+        cache = env.get("LLM_CACHE")
+        return cls(
+            base_url=env.get("LLM_BASE_URL", ""),
+            api_key=env.get("LLM_API_KEY", "") or "none",
+            model=env.get("LLM_MODEL", ""),
+            temperature=float(env.get("LLM_TEMPERATURE", "0.2")),
+            max_tokens=int(env.get("LLM_MAX_TOKENS", "4096")),
+            timeout=float(env.get("LLM_TIMEOUT", "180")),
+            log_path=Path(log) if log else None,
+            cache_dir=Path(cache) if cache else None,
+        )
+
+
+@dataclass
+class LLMStats:
+    calls: int = 0
+    cached: int = 0
+    errors: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    seconds: float = 0.0
+
+    def as_dict(self) -> dict[str, float]:
+        return dict(self.__dict__)
+
+
+class LLMError(RuntimeError):
+    pass
+
+
+THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+
+
+def strip_thinking(text: str) -> str:
+    text = THINK_RE.sub("", text)
+    # An unterminated <think> (answer cut by max_tokens) — drop everything before it ends.
+    if "<think>" in text.lower():
+        text = text[: text.lower().index("<think>")]
+    return text.strip()
+
+
+@dataclass
+class LLM:
+    """Chat client. Subclass and override `_complete` to plug a different backend."""
+
+    config: LLMConfig = field(default_factory=LLMConfig)
+    stats: LLMStats = field(default_factory=LLMStats)
+
+    def __post_init__(self) -> None:
+        self._lock = threading.Lock()
+        self._client = None
+
+    @classmethod
+    def from_env(cls) -> LLM:
+        cfg = LLMConfig.from_env()
+        if not cfg.base_url or not cfg.model:
+            raise LLMError("LLM_BASE_URL and LLM_MODEL must be set (see .env.example)")
+        return cls(cfg)
+
+    # --- backend -----------------------------------------------------------------
+
+    def _complete(self, messages: list[Message], temperature: float, max_tokens: int) -> tuple:
+        if self._client is None:
+            from openai import OpenAI
+
+            self._client = OpenAI(
+                base_url=self.config.base_url,
+                api_key=self.config.api_key,
+                timeout=self.config.timeout,
+                max_retries=1,
+            )
+        resp = self._client.chat.completions.create(
+            model=self.config.model,
+            messages=messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+        )
+        text = resp.choices[0].message.content or ""
+        usage = resp.usage
+        if usage is None:
+            return text, 0, 0
+        return text, usage.prompt_tokens, usage.completion_tokens
+
+    # --- public API ----------------------------------------------------------------
+
+    def chat(
+        self,
+        prompt: str | Sequence[Message],
+        system: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        tag: str = "",
+        sample: int = 0,
+    ) -> str:
+        """One completion. `sample` distinguishes deliberate repeats in the cache key."""
+        messages: list[Message] = []
+        if system:
+            messages.append({"role": "system", "content": system})
+        if isinstance(prompt, str):
+            messages.append({"role": "user", "content": prompt})
+        else:
+            messages.extend(prompt)
+        temp = self.config.temperature if temperature is None else temperature
+        mtok = max_tokens or self.config.max_tokens
+
+        key = hashlib.sha256(
+            json.dumps([self.config.model, messages, temp, mtok, sample]).encode()
+        ).hexdigest()
+        cached = self._cache_get(key)
+        if cached is not None:
+            with self._lock:
+                self.stats.cached += 1
+            return cached
+
+        start = time.perf_counter()
+        last_error: Exception | None = None
+        for attempt in range(self.config.max_retries + 1):
+            try:
+                raw, ptok, ctok = self._complete(messages, temp, mtok)
+                break
+            except Exception as e:  # network, rate limit, malformed response
+                last_error = e
+                with self._lock:
+                    self.stats.errors += 1
+                time.sleep(min(2**attempt, 10))
+        else:
+            raise LLMError(f"LLM call failed: {last_error}") from last_error
+        elapsed = time.perf_counter() - start
+        text = strip_thinking(raw)
+
+        with self._lock:
+            self.stats.calls += 1
+            self.stats.prompt_tokens += ptok
+            self.stats.completion_tokens += ctok
+            self.stats.seconds += elapsed
+        self._cache_put(key, text)
+        self._log(
+            {
+                "tag": tag,
+                "model": self.config.model,
+                "temperature": temp,
+                "messages": messages,
+                "response": raw,
+                "prompt_tokens": ptok,
+                "completion_tokens": ctok,
+                "seconds": round(elapsed, 3),
+            }
+        )
+        return text
+
+    # --- cache and log -------------------------------------------------------------
+
+    def _cache_get(self, key: str) -> str | None:
+        if self.config.cache_dir is None:
+            return None
+        p = self.config.cache_dir / f"{key}.txt"
+        return p.read_text() if p.exists() else None
+
+    def _cache_put(self, key: str, text: str) -> None:
+        if self.config.cache_dir is None:
+            return
+        self.config.cache_dir.mkdir(parents=True, exist_ok=True)
+        (self.config.cache_dir / f"{key}.txt").write_text(text)
+
+    def _log(self, record: dict[str, Any]) -> None:
+        if self.config.log_path is None:
+            return
+        self.config.log_path.parent.mkdir(parents=True, exist_ok=True)
+        with self._lock, self.config.log_path.open("a") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+class FakeLLM(LLM):
+    """Scripted LLM for tests: a list of answers (consumed in order) or a function."""
+
+    def __init__(self, responses: Sequence[str] | Callable[[list[Message]], str]):
+        super().__init__(LLMConfig(model="fake"))
+        self._responses = responses if callable(responses) else list(responses)
+        self.prompts: list[list[Message]] = []
+
+    def _complete(self, messages, temperature, max_tokens):
+        self.prompts.append(messages)
+        if callable(self._responses):
+            text = self._responses(messages)
+        elif self._responses:
+            text = self._responses.pop(0)
+        else:
+            raise LLMError("FakeLLM: no scripted responses left")
+        return text, 0, 0
+
+
+# --- parsing helpers -------------------------------------------------------------------
+
+FENCE_RE = re.compile(r"```([\w+#-]*)[ \t]*\n(.*?)```", re.DOTALL)
+
+LANG_ALIASES = {
+    "python": {"python", "py", "python3"},
+    "cpp": {"cpp", "c++", "cc", "cxx"},
+    "text": {"text", "txt", "plain", "plaintext", "input", ""},
+    "json": {"json"},
+}
+
+
+def extract_code(text: str, lang: str = "python") -> str | None:
+    """Return the most plausible fenced code block in `lang` (longest one wins).
+
+    Falls back to an unterminated fence (answer cut off) and, for python, to the whole
+    text if it looks like code.
+    """
+    text = strip_thinking(text)
+    wanted = LANG_ALIASES.get(lang, {lang})
+    blocks = [(tag.lower(), body) for tag, body in FENCE_RE.findall(text)]
+    matching = [b for t, b in blocks if t in wanted]
+    if not matching and lang != "text":
+        matching = [b for t, b in blocks if t == ""]
+    if matching:
+        return max(matching, key=len).strip("\n") + "\n"
+    m = re.search(r"```[\w+#-]*[ \t]*\n(.*)$", text, re.DOTALL)
+    if m:
+        return m.group(1).strip("\n") + "\n"
+    if lang == "python" and re.search(r"^(import |from |def |print\(|for |while )", text, re.M):
+        return text.strip("\n") + "\n"
+    return None
+
+
+def extract_json(text: str) -> Any:
+    """Parse the first JSON value found in `text` (fenced or bare). Raises ValueError."""
+    text = strip_thinking(text)
+    candidates = [b for t, b in FENCE_RE.findall(text) if t.lower() in ("json", "")]
+    candidates.append(text)
+    decoder = json.JSONDecoder()
+    for cand in candidates:
+        for i, ch in enumerate(cand):
+            if ch in "{[":
+                try:
+                    value, _ = decoder.raw_decode(cand[i:])
+                    return value
+                except json.JSONDecodeError:
+                    continue
+    raise ValueError("no JSON found in LLM answer")
