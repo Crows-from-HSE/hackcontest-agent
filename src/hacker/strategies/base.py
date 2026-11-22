@@ -40,6 +40,8 @@ class Session:
     found_test: str | None = None
     found_by: str | None = None
     peers: list[Solution] = field(default_factory=list)
+    # Off by default: on hard-25 it added 0 hacks and 1 false WA (experiments/LOG.md, #7).
+    peer_fallback: bool = False
     _seen: set[int] = field(default_factory=set)
     _peer_oracle: PeerOracle | None = None
 
@@ -106,7 +108,8 @@ class Session:
             trust_crash=big and not ctx.oracle_is_reference,
         )
         if (
-            not res.is_counter_test
+            self.peer_fallback
+            and not res.is_counter_test
             and res.reason.startswith("reference failed: TL")
             and self._peer_oracle is not None
             and oracle is not self._peer_oracle

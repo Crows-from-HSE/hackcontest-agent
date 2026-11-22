@@ -369,7 +369,9 @@ def test_peers_take_over_when_brute_times_out(tmp_path):
     ctx = TaskContext(
         task=task, workdir=tmp_path, validator_trusted=True, oracle=ConsensusOracle(slow)
     )
-    s = Session(ctx=ctx, wrong=py("print(0)\n"), llm=FakeLLM([]), peers=peers)
+    off = Session(ctx=ctx, wrong=py("print(0)\n"), llm=FakeLLM([]), peers=peers)
+    assert not off.check("2 3\n", "t").is_counter_test  # off by default
+    s = Session(ctx=ctx, wrong=py("print(0)\n"), llm=FakeLLM([]), peers=peers, peer_fallback=True)
     res = s.check("2 3\n", "t")
     assert res.is_counter_test and res.reason == "WA"
     assert s.attempts[-1].oracle.startswith("peers")
