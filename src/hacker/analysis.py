@@ -213,13 +213,62 @@ class Analyzer:
         self.use_reference = use_reference
         self.n_brutes = n_brutes
 
-    def ask_code(self, prompt: str, tag: str, sample: int = 0, history=None) -> tuple[str, str]:
+    def ask_code(
+        self, prompt: str, tag: str, sample: int = 0, history=None, temperature: float | None = None
+    ) -> tuple[str, str]:
         messages = [*(history or []), {"role": "user", "content": prompt}]
-        temperature = None if sample == 0 else 0.7  # retries: don't echo the same code
         answer = self.llm.chat(
             messages, system=prompts.SYSTEM, tag=tag, sample=sample, temperature=temperature
         )
         return answer, extract_code(answer, "python") or ""
+
+    def refine(
+        self,
+        prompt: str,
+        tag: str,
+        check: Callable[[str], tuple[str, str | None]],
+        attempts: int,
+        fix: Callable[[str, str], str],
+    ) -> tuple[str | None, str | None]:
+        """Ask for code until `check(code)` returns ("ok", None).
+
+        `check` returns (status, problem) with status "ok" | "soft" | "fail"; a "soft" result
+        is kept as a fallback and accepted after the second attempt. Odd attempts fix the code
+        inside the conversation; even attempts resample from scratch with the lesson learned
+        and a higher temperature — weak models tend to echo their own previous answer.
+        Returns (code, status) of the accepted / best soft attempt, or (None, last problem).
+        """
+        history: list = []
+        problem: str | None = None
+        code = ""
+        soft: str | None = None
+        for attempt in range(attempts):
+            if attempt == 0:
+                msg, hist, temp = prompt, [], None
+            elif attempt % 2 == 1 and code:
+                msg, hist, temp = fix(problem or "", code), history, 0.5
+            else:
+                lesson = f"\n\nIMPORTANT: a previous attempt was wrong: {problem}\nAvoid this."
+                msg, hist, temp = prompt + lesson, [], 0.8
+            answer, code = self.ask_code(msg, tag, sample=attempt, history=hist, temperature=temp)
+            history = [
+                *hist,
+                {"role": "user", "content": msg},
+                {"role": "assistant", "content": answer},
+            ]
+            if not code:
+                problem = "the answer contained no ```python block"
+                continue
+            status, problem = check(code)
+            if status == "ok":
+                return code, "ok"
+            if status == "soft":
+                soft = code
+                if attempt >= 1:
+                    break
+        if soft is not None:
+            return soft, "soft"
+        return None, problem
 
     # --- steps -----------------------------------------------------------------------
 
@@ -254,42 +303,35 @@ class Analyzer:
             ctx.checker = float_checker(1e-6)
             ctx.answer_unique = True  # tolerance checker makes the comparison meaningful
 
-    def build_validator(self, ctx: TaskContext, attempts: int = 3) -> None:
-        """Hard requirement: accept every sample. Strictness (rejecting garbage) is soft:
-        one extra attempt, then the validator is used anyway and the gap is noted."""
+    def build_validator(self, ctx: TaskContext, attempts: int = 4) -> None:
+        """Hard requirement: accept every sample. Strictness (rejecting garbage) is soft."""
         if ctx.task.validator is not None:
             ctx.validator = Solution(ctx.task.validator, name="validator(human)")
             ctx.validator_trusted = ctx.validator_strict = True
             return
-        prompt = prompts.VALIDATOR.format(statement=ctx.task.statement, spec=ctx.spec_text)
-        history: list = []
-        lenient: tuple[Solution, str] | None = None
-        for attempt in range(attempts):
-            answer, code = self.ask_code(prompt, "validator", sample=attempt, history=history)
-            if not code:
-                problem = "the answer contained no ```python block"
-            else:
-                sol = Solution.from_code(code, ".py", name="validator.py")
-                hard, problem = self._validator_problem(sol, ctx)
-                if problem is None:
-                    ctx.validator, ctx.validator_trusted, ctx.validator_strict = sol, True, True
-                    (ctx.workdir / "validator.py").write_text(code)
-                    return
-                if not hard:
-                    lenient = (sol, code)
-                    if attempt >= 1:
-                        break  # good enough: accepts samples, just lenient
-            history += [
-                {"role": "user", "content": prompt},
-                {"role": "assistant", "content": answer},
-            ]
-            prompt = prompts.VALIDATOR_FIX.format(problem=problem, code=code)
-        if lenient is not None:
-            ctx.validator, ctx.validator_trusted = lenient[0], True
-            (ctx.workdir / "validator.py").write_text(lenient[1])
+
+        def check(code: str) -> tuple[str, str | None]:
+            hard, problem = self._validator_problem(Solution.from_code(code, ".py"), ctx)
+            return ("ok" if problem is None else "fail" if hard else "soft"), problem
+
+        code, status = self.refine(
+            prompts.VALIDATOR.format(statement=ctx.task.statement, spec=ctx.spec_text),
+            "validator",
+            check,
+            attempts,
+            lambda problem, code: prompts.VALIDATOR_FIX.format(problem=problem, code=code),
+        )
+        if code is None:
+            ctx.notes.append(
+                f"no validator accepting the samples ({status}): constraints NOT checked"
+            )
+            return
+        ctx.validator = Solution.from_code(code, ".py", name="validator.py")
+        ctx.validator_trusted = True
+        ctx.validator_strict = status == "ok"
+        (ctx.workdir / "validator.py").write_text(code)
+        if status == "soft":
             ctx.notes.append("validator accepts samples but is lenient on garbage input")
-        else:
-            ctx.notes.append("no validator accepting the samples: constraints are NOT checked")
 
     def _validator_problem(self, sol: Solution, ctx: TaskContext) -> tuple[bool, str | None]:
         """(is_hard_failure, problem). Empty input is rejected by the session itself."""
@@ -309,7 +351,7 @@ class Analyzer:
                 return False, f"it accepts an invalid input:\n{bad!r}"
         return False, None
 
-    def build_checker(self, ctx: TaskContext, attempts: int = 2) -> None:
+    def build_checker(self, ctx: TaskContext, attempts: int = 3) -> None:
         """Only for problems with several correct outputs: without a checker a mismatch is no
         proof of WA. Hard requirement: accepts each sample output against itself."""
         if ctx.answer_unique:
@@ -321,32 +363,36 @@ class Analyzer:
         if not ctx.samples:
             ctx.notes.append("answer not unique, no samples to verify a checker")
             return
-        prompt = prompts.CHECKER.format(statement=ctx.task.statement)
-        history: list = []
-        for attempt in range(attempts):
-            answer, code = self.ask_code(prompt, "checker", sample=attempt, history=history)
-            if not code:
-                continue
+
+        def check(code: str) -> tuple[str, str | None]:
             ext = ExternalChecker(Solution.from_code(code, ".py", name="checker.py"))
-            problem = None
             for inp, out in ctx.samples:
                 if not ext(inp, out, out):
-                    problem = f"it rejects the sample output, which is correct:\n{inp}\n---\n{out}"
-                    break
+                    return (
+                        "fail",
+                        f"it rejects the sample output, which is correct:\n{inp}\n---\n{out}",
+                    )
                 if ext(inp, out, "abc\n"):
-                    problem = f"it accepts garbage output 'abc' for input:\n{inp}"
-                    break
-            if problem is None:
-                ctx.checker = SafeChecker(ext)
-                ctx.answer_unique = True  # a real checker makes WA provable again
-                (ctx.workdir / "checker.py").write_text(code)
-                return
-            history += [
-                {"role": "user", "content": prompt},
-                {"role": "assistant", "content": answer},
-            ]
-            prompt = f"Your checker is wrong: {problem}\nFix it. Answer with one ```python block."
-        ctx.notes.append("answer not unique and no working checker: only RE/TL count")
+                    return "fail", f"it accepts garbage output 'abc' for input:\n{inp}"
+            return "ok", None
+
+        code, _ = self.refine(
+            prompts.CHECKER.format(statement=ctx.task.statement),
+            "checker",
+            check,
+            attempts,
+            lambda problem, code: (
+                f"Your checker is wrong: {problem}\nFix it. Answer with one ```python block."
+            ),
+        )
+        if code is None:
+            ctx.notes.append("answer not unique and no working checker: only RE/TL count")
+            return
+        ctx.checker = SafeChecker(
+            ExternalChecker(Solution.from_code(code, ".py", name="checker.py"))
+        )
+        ctx.answer_unique = True  # a real checker makes WA provable again
+        (ctx.workdir / "checker.py").write_text(code)
 
     def build_oracle(self, ctx: TaskContext) -> None:
         if self.use_reference and ctx.task.reference is not None:
@@ -368,64 +414,69 @@ class Analyzer:
             ctx.notes.append("no brute force passes the samples: only RE/TL can be proven")
 
     def _brute(self, ctx: TaskContext, idx: int, kind: str, style: str) -> Solution | None:
-        prompt = prompts.BRUTE.format(kind=kind, statement=ctx.task.statement, style=style)
-        history: list = []
-        for attempt in range(2):
-            answer, code = self.ask_code(prompt, f"brute{idx}", sample=attempt, history=history)
-            if not code:
-                return None
+        verified_count = {}
+
+        def check(code: str) -> tuple[str, str | None]:
             sol = Solution.from_code(code, ".py", name=f"brute{idx}.py")
-            failure = None
             verified = 0
             for inp, out in ctx.samples:
                 res = sol.run(inp, self.sample_tl)
                 if res.verdict == Verdict.TL:
                     continue  # slow by design: samples may hold n = 10^9, not a failure
+                actual = res.stdout if res.ok else f"<{res.verdict}> {res.stderr[-300:]}"
                 if not res.ok or not ctx.checker(inp, out, res.stdout):
-                    failure = (
-                        inp,
-                        out,
-                        res.stdout if res.ok else f"<{res.verdict}> {res.stderr[-300:]}",
+                    return "fail", prompts.BRUTE_FIX_PROBLEM.format(
+                        input=inp, expected=out, actual=actual
                     )
-                    break
                 verified += 1
-            if failure is None:
-                if verified == 0:
-                    ctx.notes.append(f"brute{idx} unverified: no sample it can finish")
-                (ctx.workdir / f"brute{idx}.py").write_text(code)
-                return sol
-            history += [
-                {"role": "user", "content": prompt},
-                {"role": "assistant", "content": answer},
-            ]
-            prompt = prompts.BRUTE_FIX.format(
-                input=failure[0], expected=failure[1], actual=failure[2], code=code
-            )
-        return None
+            verified_count[code] = verified
+            return "ok", None
 
-    def build_generator(self, ctx: TaskContext, attempts: int = 3) -> None:
+        code, _ = self.refine(
+            prompts.BRUTE.format(kind=kind, statement=ctx.task.statement, style=style),
+            f"brute{idx}",
+            check,
+            3,
+            lambda problem, code: (
+                f"{problem}\nCode:\n```python\n{code}```\n"
+                "Find the mistake and fix it. Answer with one ```python block only."
+            ),
+        )
+        if code is None:
+            return None
+        if verified_count.get(code, 0) == 0:
+            ctx.notes.append(f"brute{idx} unverified: no sample it can finish")
+        (ctx.workdir / f"brute{idx}.py").write_text(code)
+        return Solution.from_code(code, ".py", name=f"brute{idx}.py")
+
+    def build_generator(self, ctx: TaskContext, attempts: int = 4) -> None:
         """Accepted when at least one small profile works; broken profiles are skipped."""
-        prompt = prompts.GENERATOR.format(statement=ctx.task.statement, spec=ctx.spec_text)
-        history: list = []
-        for attempt in range(attempts):
-            answer, code = self.ask_code(prompt, "generator", sample=attempt, history=history)
-            if code:
-                gen = Solution.from_code(code, ".py", name="gen.py")
-                working, problem = self._generator_profiles(gen, ctx)
-                if working:
-                    ctx.generator, ctx.gen_profiles = gen, working
-                    (ctx.workdir / "gen.py").write_text(code)
-                    if problem:
-                        ctx.notes.append(f"generator: only profiles {working} work")
-                    return
-            else:
-                problem = "the answer contained no ```python block"
-            history += [
-                {"role": "user", "content": prompt},
-                {"role": "assistant", "content": answer},
-            ]
-            prompt = f"Your generator is wrong: {problem}\nFix it. Answer with one ```python block."
-        ctx.notes.append("no working generator")
+        profiles: dict[str, list[str]] = {}
+
+        def check(code: str) -> tuple[str, str | None]:
+            working, problem = self._generator_profiles(Solution.from_code(code, ".py"), ctx)
+            profiles[code] = working
+            if not working:
+                return "fail", problem
+            return ("ok" if problem is None else "soft"), problem
+
+        code, status = self.refine(
+            prompts.GENERATOR.format(statement=ctx.task.statement, spec=ctx.spec_text),
+            "generator",
+            check,
+            attempts,
+            lambda problem, code: (
+                f"Your generator is wrong: {problem}\nFix it. Answer with one ```python block."
+            ),
+        )
+        if code is None:
+            ctx.notes.append("no working generator")
+            return
+        ctx.generator = Solution.from_code(code, ".py", name="gen.py")
+        ctx.gen_profiles = profiles[code]
+        (ctx.workdir / "gen.py").write_text(code)
+        if status == "soft":
+            ctx.notes.append(f"generator: only profiles {ctx.gen_profiles} work")
 
     def _generator_profiles(self, gen: Solution, ctx: TaskContext) -> tuple[list[str], str | None]:
         working: list[str] = []
