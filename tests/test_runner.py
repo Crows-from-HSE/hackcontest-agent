@@ -110,3 +110,34 @@ def test_tokens_equal_yes_no_case_insensitive():
     assert tokens_equal("", "YES\nNO\n", "Yes no")
     assert not tokens_equal("", "abc", "ABC")
     assert not tokens_equal("", "YES", "NO")
+
+
+def test_cpu_ulimit_kills_runaway_even_without_parent_timeout():
+    import subprocess
+    import sys
+    import time
+
+    from hacker.runner import _wrap_limits
+
+    start = time.perf_counter()
+    proc = subprocess.run(_wrap_limits([sys.executable, "-c", "while True: pass"], 0.0))
+    assert proc.returncode != 0 and time.perf_counter() - start < 30  # killed by the kernel
+
+
+def test_kill_all_children_stops_running_solutions():
+    import threading
+    import time
+
+    from hacker.runner import kill_all_children
+
+    sol = py("while True:\n    pass\n")
+    sol.build()
+    result = {}
+    t = threading.Thread(target=lambda: result.setdefault("r", sol.run("", 60.0)))
+    start = time.perf_counter()
+    t.start()
+    time.sleep(1.0)
+    kill_all_children()
+    t.join(10)
+    assert not t.is_alive() and time.perf_counter() - start < 10
+    assert result["r"].verdict != Verdict.OK

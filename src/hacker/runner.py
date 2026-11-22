@@ -10,6 +10,7 @@ Hardening (see research/judge-pitfalls.md):
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import os
 import shutil
@@ -17,6 +18,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from enum import StrEnum
@@ -136,15 +138,50 @@ def _needs_shim() -> bool:
     return _SHIM_CACHED
 
 
-def _limit_resources() -> None:  # runs in the child before exec
-    try:
-        import resource
+_LIVE_GROUPS: set[int] = set()
+_LIVE_LOCK = threading.Lock()
 
-        limit = MEMORY_LIMIT_MB * 1024 * 1024
-        if sys.platform.startswith("linux"):
-            resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
-    except (ImportError, ValueError, OSError):
-        pass
+
+def kill_all_children() -> None:
+    """Kill every process group we started that is still alive (on exit / SIGTERM)."""
+    with _LIVE_LOCK:
+        groups = list(_LIVE_GROUPS)
+        _LIVE_GROUPS.clear()
+    for pgid in groups:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+atexit.register(kill_all_children)
+
+
+def install_signal_handlers() -> None:
+    """Call from the main thread of a CLI: SIGTERM/SIGINT also kill running children."""
+
+    def handler(signum, _frame):
+        kill_all_children()
+        raise SystemExit(128 + signum)
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(sig, handler)
+        except ValueError:  # not in the main thread
+            pass
+
+
+def _wrap_limits(cmd: list[str], time_limit: float) -> list[str]:
+    """Run through `sh` with ulimits: the kernel kills a runaway process even if we die.
+
+    CPU limit = 2×TL + 5 s, so it never fires before our own wall-clock timeout.
+    (A shell wrapper instead of preexec_fn: preexec_fn is unsafe with threads.)
+    """
+    cpu = int(time_limit * 2) + 5
+    limits = f"ulimit -t {cpu}"
+    if sys.platform.startswith("linux"):
+        limits += f"; ulimit -v {MEMORY_LIMIT_MB * 1024} 2>/dev/null"
+    return ["/bin/sh", "-c", f'{limits}; exec "$@"', "sh", *cmd]
 
 
 def _kill_group(proc: subprocess.Popen) -> None:
@@ -189,16 +226,17 @@ def run_command(
         start = time.perf_counter()
         try:
             proc = subprocess.Popen(
-                cmd,
+                _wrap_limits(cmd, time_limit),
                 stdin=fin,
                 stdout=fout,
                 stderr=ferr,
                 cwd=cwd or tmpdir,
                 start_new_session=True,
-                preexec_fn=_limit_resources if sys.platform.startswith("linux") else None,
             )
         except OSError as e:
             return RunResult(Verdict.RE, stderr=f"failed to start: {e}")
+        with _LIVE_LOCK:
+            _LIVE_GROUPS.add(proc.pid)
         timed_out = False
         try:
             proc.wait(timeout=time_limit)
@@ -213,6 +251,8 @@ def run_command(
                 os.killpg(proc.pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
                 pass
+        with _LIVE_LOCK:
+            _LIVE_GROUPS.discard(proc.pid)
         out, out_over = _read_head(fout, output_limit)
         err, _ = _read_head(ferr, 1 << 16)
 
