@@ -346,7 +346,8 @@ def test_progress_lists_runs(tmp_path):
 
     agent = _agent(tmp_path, ["direct"])
     evaluate(agent, [Task.load(EXAMPLE)], "e1", tmp_path / "runs")
-    (tmp_path / "runs" / "e1.log").write_text("[example] wrong_overflow.cpp: HACKED by direct (WA)\n")
+    log = "[example] wrong_overflow.cpp: HACKED by direct (WA)\n"
+    (tmp_path / "runs" / "e1.log").write_text(log)
     (tmp_path / "runs" / "e2.log").write_text("[example] samples: 1\n")
     out = progress(tmp_path / "runs")
     assert "e1" in out and "1/1" in out and "ГОТОВО" in out
