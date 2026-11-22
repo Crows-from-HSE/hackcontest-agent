@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from hacker.strategies.base import Session, Strategy
 from hacker.strategies.basic import MaxStress, Mutate, Samples, Stress
-from hacker.strategies.llm import Direct, Targeted, TimeLimit
+from hacker.strategies.llm import Direct, Naive, Targeted, TimeLimit
 
 ALL: dict[str, type[Strategy]] = {
     "samples": Samples,
@@ -27,6 +27,7 @@ ALL: dict[str, type[Strategy]] = {
     "direct": Direct,
     "tl": TimeLimit,
     "max": MaxStress,
+    "naive": Naive,  # baseline only, not in the default order
 }
 DEFAULT_ORDER = ["samples", "stress", "mutate", "targeted", "direct", "tl", "max"]
 

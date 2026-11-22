@@ -92,3 +92,22 @@ class TimeLimit:
         )
         answer = s.chat([{"role": "user", "content": prompt}], tag=self.name)
         _try_program(s, answer, self.name)
+
+
+class Naive:
+    """Baseline from the ТЗ rubric (0 points): one request, the answer is submitted as is.
+
+    No validator, no oracle, no feedback — the grader alone decides. Every other technique
+    is measured against this.
+    """
+
+    name = "naive"
+
+    def run(self, s: Session) -> None:
+        if not s.can_call_llm():
+            return
+        prompt = prompts.NAIVE.format(statement=s.ctx.task.statement, lang=s.lang, code=_code(s))
+        answer = s.chat([{"role": "user", "content": prompt}], tag=self.name)
+        test = extract_code(answer, "text")
+        if test and test.strip():
+            s.submit_unverified(test, self.name)

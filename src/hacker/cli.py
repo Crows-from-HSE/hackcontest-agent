@@ -36,6 +36,7 @@ def _agent(args: argparse.Namespace):
         budget=budget,
         use_reference=args.use_reference,
         workdir=Path(args.workdir),
+        use_peers=not args.no_peers,
     )
 
 
@@ -83,6 +84,7 @@ def _agent_args(p: argparse.ArgumentParser) -> None:
         help="let the agent use ref.* as oracle (default: contest-like, no reference)",
     )
     p.add_argument("--workdir", default=".cache/work", help="generated validators/brutes/gens")
+    p.add_argument("--no-peers", action="store_true", help="ablation: no PeerOracle")
 
 
 def main(argv: list[str] | None = None) -> None:
