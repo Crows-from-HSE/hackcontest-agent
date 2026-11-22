@@ -154,6 +154,9 @@ def main(argv: list[str] | None = None) -> None:
     fetch.set_defaults(func=_cmd_fetch)
 
     args = parser.parse_args(argv)
+    from hacker.runner import install_signal_handlers
+
+    install_signal_handlers()
     args.func(args)
 
 
