@@ -162,7 +162,8 @@ def install_signal_handlers() -> None:
 
     def handler(signum, _frame):
         kill_all_children()
-        raise SystemExit(128 + signum)
+        # Hard exit: worker threads blocked on LLM calls would keep the interpreter alive.
+        os._exit(128 + signum)
 
     for sig in (signal.SIGTERM, signal.SIGINT):
         try:
