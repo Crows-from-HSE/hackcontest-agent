@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import random
+import re
+
 from hacker.strategies.base import Session
 
 
@@ -48,5 +51,101 @@ class MaxStress:
             return
         for seed in range(1, self.seeds + 1):
             s.check(s.ctx.generate(1000 + seed, "max"), self.name)
+            if s.out_of_budget():
+                return
+
+
+_INT = re.compile(r"-?\d+")
+_MAGNITUDE = re.compile(r"10\s*\^\s*\{?\s*(\d+)\s*\}?|(\d+)\s*[⋅·*]\s*10\s*\^\s*\{?\s*(\d+)")
+
+
+def boundary_values(statement: str) -> list[int]:
+    """Numbers that look like constraint bounds: 10^k, c·10^k, and their ±1 neighbours."""
+    vals: set[int] = {0, 1, 2}
+    for m in _MAGNITUDE.finditer(statement):
+        if m.group(1):
+            v = 10 ** int(m.group(1))
+        else:
+            v = int(m.group(2)) * 10 ** int(m.group(3))
+        if v <= 10**19:
+            vals.update({v, v - 1, -v})
+    return sorted(vals)
+
+
+def mutate(test: str, rng: random.Random, bounds: list[int]) -> str:
+    """Structure-preserving mutation: change 1–3 tokens, keep the line/token layout."""
+    lines = [ln.split(" ") for ln in test.rstrip("\n").split("\n")]
+    cells = [(i, j) for i, ln in enumerate(lines) for j, tok in enumerate(ln) if tok]
+    if not cells:
+        return test
+    for _ in range(rng.randint(1, 3)):
+        i, j = rng.choice(cells)
+        tok = lines[i][j]
+        if _INT.fullmatch(tok):
+            v = int(tok)
+            choices = [
+                v + 1,
+                v - 1,
+                v * 2,
+                v // 2,
+                -v,
+                rng.choice(bounds),
+                rng.randint(0, max(1, abs(v)) * 2),
+            ]
+            lines[i][j] = str(rng.choice(choices))
+        elif set(tok) <= {"0", "1"} and len(tok) > 1:
+            chars = list(tok)
+            op = rng.randrange(4)
+            if op == 0:
+                k = rng.randrange(len(chars))
+                chars[k] = "1" if chars[k] == "0" else "0"
+            elif op == 1:
+                chars = ["1"] * len(chars)
+            elif op == 2:
+                chars = ["0"] * len(chars)
+            else:
+                rng.shuffle(chars)
+            lines[i][j] = "".join(chars)
+        elif tok.isalpha() and len(tok) > 1:
+            chars = list(tok)
+            op = rng.randrange(3)
+            if op == 0:
+                chars = [chars[0]] * len(chars)
+            elif op == 1:
+                chars.reverse()
+            else:
+                k = rng.randrange(len(chars))
+                chars[k] = rng.choice(tok)
+            lines[i][j] = "".join(chars)
+    return "\n".join(" ".join(ln) for ln in lines) + "\n"
+
+
+class Mutate:
+    """LLM-free fuzzing of the statement samples; the validator filters broken mutants.
+
+    Works even when the model failed to write a generator. Only runs with a validator that
+    accepts the samples, otherwise mutants could violate the constraints unnoticed.
+    """
+
+    name = "mutate"
+
+    def __init__(self, rounds: int = 150, seed: int = 12345):
+        self.rounds = rounds
+        self.seed = seed
+
+    def run(self, s: Session) -> None:
+        if not s.ctx.samples or not s.ctx.validator_trusted:
+            return
+        rng = random.Random(self.seed)
+        bounds = boundary_values(s.ctx.task.statement)
+        pool = [inp for inp, _ in s.ctx.samples]
+        for _ in range(self.rounds):
+            base = rng.choice(pool)
+            cand = mutate(base, rng, bounds)
+            res = s.check(cand, self.name)
+            if res is not None and res.valid:
+                pool.append(cand)  # grow from valid mutants, like a fuzzing corpus
+                if len(pool) > 50:
+                    pool.pop(rng.randrange(len(s.ctx.samples), len(pool)))
             if s.out_of_budget():
                 return

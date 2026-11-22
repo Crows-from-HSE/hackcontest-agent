@@ -45,7 +45,9 @@ class Agent:
         use_reference: bool = False,
         workdir: Path = Path(".cache/work"),
         parallel: int = 5,
+        use_peers: bool = True,
     ):
+        self.use_peers = use_peers
         unknown = set(strategies or []) - set(ALL)
         if unknown:
             raise ValueError(f"unknown strategies: {sorted(unknown)}; known: {sorted(ALL)}")
@@ -61,7 +63,8 @@ class Agent:
 
     def hack(self, ctx: TaskContext, wrong_path: Path) -> HackResult:
         wrong = Solution(wrong_path)
-        session = Session(ctx=ctx, wrong=wrong, llm=self.llm, budget=self.budget)
+        peers = [Solution(p) for p in ctx.task.wrongs if p != wrong_path] if self.use_peers else []
+        session = Session(ctx=ctx, wrong=wrong, llm=self.llm, budget=self.budget, peers=peers)
         start = time.perf_counter()
         for name in self.order:
             if session.out_of_budget():

@@ -42,7 +42,9 @@ Requirements:
   (e.g. l <= r, distinct elements, graph is a tree / connected, sum of n over test cases).
 - Exit with code 0 if the input is valid, call sys.exit(1) on the first violation.
 - Be tolerant to trailing whitespace and a missing final newline, nothing else.
-- Do not print anything to stdout.
+- Check ONLY what the Input section states. Do NOT solve the problem and do not check
+  guarantees about the answer.
+- On a violation print the reason to stderr, then sys.exit(1). Print nothing to stdout.
 
 Answer with one ```python block only."""
 
