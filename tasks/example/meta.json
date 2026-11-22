@@ -1,0 +1,5 @@
+{
+  "time_limit": 1.0,
+  "answer_unique": true,
+  "wrong": {"wrong_overflow.cpp": {"verdict": "WA", "bug_class": "overflow"}}
+}

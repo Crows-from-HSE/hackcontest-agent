@@ -13,3 +13,4 @@ venv/
 a.out
 experiments/runs/
 .cache/
+data/

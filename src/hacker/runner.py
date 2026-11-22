@@ -173,8 +173,13 @@ def run_command(
     cwd: Path | None = None,
     output_limit: int = OUTPUT_LIMIT,
 ) -> RunResult:
-    """Run `cmd` feeding `stdin`; never raises on solution misbehaviour."""
+    """Run `cmd` feeding `stdin`; never raises on solution misbehaviour.
+
+    Without an explicit `cwd` the process runs in a fresh temp dir: solutions with
+    freopen("output.txt") or generated scripts must not litter the repository.
+    """
     with (
+        tempfile.TemporaryDirectory(prefix="run_") as tmpdir,
         tempfile.TemporaryFile() as fin,
         tempfile.TemporaryFile() as fout,
         tempfile.TemporaryFile() as ferr,
@@ -188,7 +193,7 @@ def run_command(
                 stdin=fin,
                 stdout=fout,
                 stderr=ferr,
-                cwd=cwd,
+                cwd=cwd or tmpdir,
                 start_new_session=True,
                 preexec_fn=_limit_resources if sys.platform.startswith("linux") else None,
             )
