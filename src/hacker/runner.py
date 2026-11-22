@@ -1,13 +1,72 @@
-"""Compile and run a solution on a given input with a time limit."""
+"""Compile and run a solution on a given input with a time limit.
+
+Hardening (see research/judge-pitfalls.md):
+- output goes to temp files, never accumulates in memory; output limit → OL;
+- compilation has its own timeout, failures → CE;
+- each run lives in its own process group, which is killed as a whole on timeout;
+- stdout/stderr are decoded as UTF-8 with replacement, so garbage bytes never crash us;
+- `bits/stdc++.h` is shimmed for compilers that lack it (Apple clang).
+"""
 
 from __future__ import annotations
 
+import hashlib
+import os
 import shutil
+import signal
 import subprocess
+import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+
+CXX = os.environ.get("HACKER_CXX", "g++")
+CXXFLAGS = os.environ.get("HACKER_CXXFLAGS", "-O2 -std=c++17").split()
+CC = os.environ.get("HACKER_CC", "gcc")
+PYTHON = os.environ.get("HACKER_PYTHON", sys.executable)
+COMPILE_TIMEOUT = 60.0
+OUTPUT_LIMIT = 64 * 1024 * 1024
+MEMORY_LIMIT_MB = int(os.environ.get("HACKER_ML_MB", "1024"))
+CACHE_DIR = Path(os.environ.get("HACKER_CACHE", Path.home() / ".cache" / "hacker"))
+
+SHIM_HEADER = """#pragma once
+#include <algorithm>
+#include <array>
+#include <bitset>
+#include <cassert>
+#include <cctype>
+#include <chrono>
+#include <climits>
+#include <cmath>
+#include <complex>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <functional>
+#include <iomanip>
+#include <iostream>
+#include <iterator>
+#include <limits>
+#include <list>
+#include <map>
+#include <memory>
+#include <numeric>
+#include <queue>
+#include <random>
+#include <set>
+#include <sstream>
+#include <stack>
+#include <string>
+#include <tuple>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+"""
 
 
 class Verdict(StrEnum):
@@ -15,6 +74,7 @@ class Verdict(StrEnum):
     RE = "RE"
     TL = "TL"
     CE = "CE"
+    OL = "OL"  # output limit exceeded
 
 
 @dataclass
@@ -23,49 +83,225 @@ class RunResult:
     stdout: str = ""
     stderr: str = ""
     returncode: int | None = None
+    time: float = 0.0
+
+    @property
+    def ok(self) -> bool:
+        return self.verdict == Verdict.OK
+
+
+LANGS = {
+    ".py": "python",
+    ".cpp": "cpp",
+    ".cc": "cpp",
+    ".cxx": "cpp",
+    ".c": "c",
+}
+
+
+def detect_lang(path: Path) -> str:
+    try:
+        return LANGS[path.suffix.lower()]
+    except KeyError:
+        raise ValueError(f"Unsupported language: {path.suffix}") from None
+
+
+def _shim_dir() -> Path:
+    d = CACHE_DIR / "shim"
+    header = d / "bits" / "stdc++.h"
+    if not header.exists():
+        header.parent.mkdir(parents=True, exist_ok=True)
+        header.write_text(SHIM_HEADER)
+    return d
+
+
+_SHIM_CACHED: bool | None = None
+
+
+def _needs_shim() -> bool:
+    """True when the C++ compiler cannot find <bits/stdc++.h> by itself."""
+    global _SHIM_CACHED
+    if _SHIM_CACHED is None:
+        try:
+            proc = subprocess.run(
+                [CXX, "-x", "c++", "-fsyntax-only", "-"],
+                input="#include <bits/stdc++.h>\nint main(){}\n",
+                capture_output=True,
+                text=True,
+                timeout=COMPILE_TIMEOUT,
+            )
+            _SHIM_CACHED = proc.returncode != 0
+        except (OSError, subprocess.TimeoutExpired):
+            _SHIM_CACHED = True
+    return _SHIM_CACHED
+
+
+def _limit_resources() -> None:  # runs in the child before exec
+    try:
+        import resource
+
+        limit = MEMORY_LIMIT_MB * 1024 * 1024
+        if sys.platform.startswith("linux"):
+            resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+    except (ImportError, ValueError, OSError):
+        pass
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    try:
+        proc.kill()
+    except ProcessLookupError:
+        pass
+
+
+def _read_head(f, limit: int) -> tuple[str, bool]:
+    f.seek(0, os.SEEK_END)
+    size = f.tell()
+    f.seek(0)
+    data = f.read(limit)
+    return data.decode("utf-8", errors="replace"), size > limit
+
+
+def run_command(
+    cmd: list[str],
+    stdin: str,
+    time_limit: float,
+    cwd: Path | None = None,
+    output_limit: int = OUTPUT_LIMIT,
+) -> RunResult:
+    """Run `cmd` feeding `stdin`; never raises on solution misbehaviour."""
+    with (
+        tempfile.TemporaryFile() as fin,
+        tempfile.TemporaryFile() as fout,
+        tempfile.TemporaryFile() as ferr,
+    ):
+        fin.write(stdin.encode("utf-8"))
+        fin.seek(0)
+        start = time.perf_counter()
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=fin,
+                stdout=fout,
+                stderr=ferr,
+                cwd=cwd,
+                start_new_session=True,
+                preexec_fn=_limit_resources if sys.platform.startswith("linux") else None,
+            )
+        except OSError as e:
+            return RunResult(Verdict.RE, stderr=f"failed to start: {e}")
+        timed_out = False
+        try:
+            proc.wait(timeout=time_limit)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            _kill_group(proc)
+            proc.wait()
+        elapsed = time.perf_counter() - start
+        # Kill leftovers (children that outlived the parent) in any case.
+        if not timed_out:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        out, out_over = _read_head(fout, output_limit)
+        err, _ = _read_head(ferr, 1 << 16)
+
+    if timed_out:
+        return RunResult(Verdict.TL, out, err, None, elapsed)
+    if out_over:
+        return RunResult(Verdict.OL, out, err, proc.returncode, elapsed)
+    if proc.returncode != 0:
+        return RunResult(Verdict.RE, out, err, proc.returncode, elapsed)
+    return RunResult(Verdict.OK, out, err, 0, elapsed)
 
 
 class Solution:
-    """A solution source file. Supports .py and .cpp."""
+    """A solution source file. Supports Python 3, C++ and C.
 
-    def __init__(self, source: Path):
+    Compiled binaries are cached by source hash, so re-creating a Solution for the same
+    code (e.g. across strategies or runs) does not recompile it.
+    """
+
+    def __init__(self, source: Path, name: str | None = None):
         self.source = Path(source)
-        self._workdir = Path(tempfile.mkdtemp(prefix="sol_"))
+        self.name = name or self.source.name
+        self.lang = detect_lang(self.source)
         self._cmd: list[str] | None = None
         self.compile_error: str | None = None
 
-    def build(self) -> bool:
-        suffix = self.source.suffix
-        if suffix == ".py":
-            self._cmd = ["python3", str(self.source)]
-            return True
-        if suffix in {".cpp", ".cc", ".cxx"}:
-            binary = self._workdir / "a.out"
-            proc = subprocess.run(
-                ["g++", "-O2", "-std=c++17", "-o", str(binary), str(self.source)],
-                capture_output=True,
-                text=True,
-            )
-            if proc.returncode != 0:
-                self.compile_error = proc.stderr
-                return False
+    @classmethod
+    def from_code(cls, code: str, suffix: str, name: str | None = None) -> Solution:
+        """Materialize generated code (LLM output) as a Solution in the cache dir."""
+        digest = hashlib.sha256(code.encode()).hexdigest()[:16]
+        d = CACHE_DIR / "src"
+        d.mkdir(parents=True, exist_ok=True)
+        path = d / f"{digest}{suffix}"
+        if not path.exists():
+            path.write_text(code)
+        return cls(path, name=name)
+
+    def _compile(self, compiler: list[str], libs: tuple[str, ...] = ()) -> bool:
+        digest = hashlib.sha256(self.source.read_bytes() + " ".join(compiler).encode()).hexdigest()[
+            :20
+        ]
+        binary = CACHE_DIR / "bin" / digest
+        if binary.exists():
             self._cmd = [str(binary)]
             return True
-        raise ValueError(f"Unsupported language: {suffix}")
-
-    def run(self, stdin: str, time_limit: float) -> RunResult:
-        if self._cmd is None and not self.build():
-            return RunResult(Verdict.CE, stderr=self.compile_error or "")
-        assert self._cmd is not None
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        tmp = binary.with_suffix(f".tmp{os.getpid()}")
         try:
             proc = subprocess.run(
-                self._cmd, input=stdin, capture_output=True, text=True, timeout=time_limit
+                [*compiler, "-o", str(tmp), str(self.source), *libs],
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=COMPILE_TIMEOUT,
             )
         except subprocess.TimeoutExpired:
-            return RunResult(Verdict.TL)
+            self.compile_error = "compilation timed out"
+            return False
+        except OSError as e:
+            self.compile_error = f"compiler not available: {e}"
+            return False
         if proc.returncode != 0:
-            return RunResult(Verdict.RE, proc.stdout, proc.stderr, proc.returncode)
-        return RunResult(Verdict.OK, proc.stdout, proc.stderr, 0)
+            self.compile_error = proc.stderr
+            return False
+        os.replace(tmp, binary)
+        self._cmd = [str(binary)]
+        return True
+
+    def build(self) -> bool:
+        if self._cmd is not None:
+            return True
+        if self.compile_error is not None:
+            return False
+        if self.lang == "python":
+            self._cmd = [PYTHON, str(self.source)]
+            return True
+        if self.lang == "cpp":
+            flags = [CXX, *CXXFLAGS]
+            if _needs_shim():
+                flags += ["-I", str(_shim_dir())]
+            return self._compile(flags)
+        if self.lang == "c":
+            return self._compile([CC, "-O2", "-std=c11"], libs=("-lm",))
+        raise ValueError(f"Unsupported language: {self.lang}")
+
+    def run(self, stdin: str, time_limit: float, args: list[str] | None = None) -> RunResult:
+        if not self.build():
+            return RunResult(Verdict.CE, stderr=self.compile_error or "")
+        assert self._cmd is not None
+        return run_command([*self._cmd, *(args or [])], stdin, time_limit)
 
     def cleanup(self) -> None:
-        shutil.rmtree(self._workdir, ignore_errors=True)
+        """Kept for backwards compatibility: binaries live in the shared cache."""
+
+
+def clear_cache() -> None:
+    shutil.rmtree(CACHE_DIR, ignore_errors=True)
