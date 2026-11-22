@@ -132,7 +132,7 @@ class JudgeResult:
 
 def judge(
     test: str,
-    reference: Oracle,
+    reference: Oracle | None,
     wrong: Solution,
     validator: Validator,
     time_limit: float = 2.0,
@@ -140,6 +140,7 @@ def judge(
     ref_time_factor: float = 3.0,
     answer_unique: bool = True,
     confirm_runs: int = 3,
+    trust_crash: bool = False,
 ) -> JudgeResult:
     """Decide whether `test` is a counter-test for `wrong`.
 
@@ -148,6 +149,9 @@ def judge(
     - TL and RE of the wrong solution are confirmed over `confirm_runs` runs (majority).
     - With `answer_unique=False` and the default token checker, a mismatch is not proof
       of WA (another valid answer may exist), so only RE/TL count.
+    - `trust_crash=True` (or no oracle at all): a confirmed RE/TL of the wrong solution on a
+      valid input counts without running the oracle. Used when the oracle is a brute force
+      that cannot handle big inputs; the official reference handles any valid input.
     """
     try:
         valid = bool(validator(test))
@@ -156,14 +160,11 @@ def judge(
     if not valid:
         return JudgeResult(False, "invalid input: constraints violated", valid=False)
 
-    ref = reference.run(test, time_limit * ref_time_factor)
-    if ref.verdict != Verdict.OK:
-        return JudgeResult(
-            False,
-            f"reference failed: {ref.verdict} {ref.stderr[:200]}".strip(),
-            valid=True,
-            ref=ref,
-        )
+    ref: RunResult | None = None
+    if reference is not None and not trust_crash:
+        ref = reference.run(test, time_limit * ref_time_factor)
+        if ref.verdict != Verdict.OK:
+            return _ref_failed(ref)
 
     res = wrong.run(test, time_limit)
     if res.verdict == Verdict.CE:
@@ -181,6 +182,15 @@ def judge(
             return JudgeResult(True, str(res.verdict), True, ref, res)
         return JudgeResult(False, f"{res.verdict} not reproducible", True, ref, res)
 
+    if reference is None:
+        return JudgeResult(False, "no oracle: WA cannot be proven", True, None, res)
+    if ref is None:
+        ref = reference.run(test, time_limit * ref_time_factor)
+        if ref.verdict != Verdict.OK:
+            failed = _ref_failed(ref)
+            failed.wrong = res
+            return failed
+
     try:
         same = checker(test, ref.stdout, res.stdout)
     except Exception as e:
@@ -190,3 +200,9 @@ def judge(
     if not answer_unique and checker is tokens_equal:
         return JudgeResult(False, "WA unverifiable: answer is not unique", True, ref, res)
     return JudgeResult(True, "WA", True, ref, res)
+
+
+def _ref_failed(ref: RunResult) -> JudgeResult:
+    return JudgeResult(
+        False, f"reference failed: {ref.verdict} {ref.stderr[:200]}".strip(), valid=True, ref=ref
+    )

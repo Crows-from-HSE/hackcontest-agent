@@ -1,0 +1,190 @@
+"""Prompt templates. English instructions (open models follow them better), the
+statement is passed as is (it may be Russian). Every prompt asks for ONE fenced block —
+small models are much more reliable with a single artifact per answer.
+
+Recipes come from research/prompt-recipes.md; iterate here and log effects in
+experiments/LOG.md.
+"""
+
+from __future__ import annotations
+
+SYSTEM = (
+    "You are a world-class competitive programmer and problem setter. You write correct, "
+    "simple Python 3 code. You follow the requested output format exactly."
+)
+
+SPEC = """Read the problem statement and describe its INPUT precisely.
+
+PROBLEM STATEMENT:
+{statement}
+
+Answer with one ```json block of the form:
+{{
+  "input_format": "line-by-line description of the input",
+  "constraints": ["every numeric/structural constraint, e.g. 1 <= n <= 2*10^5", "..."],
+  "multitest": true or false (is there a number of test cases t at the start?),
+  "answer_unique": true or false (is the correct output uniquely determined by the input? false
+                   if the statement says 'print any', 'if there are several answers', etc.),
+  "float_output": true or false (is the answer a real number checked with tolerance?)
+}}"""
+
+VALIDATOR = """Write a strict input validator for this problem in Python 3.
+
+PROBLEM STATEMENT:
+{statement}
+
+INPUT FORMAT AND CONSTRAINTS:
+{spec}
+
+Requirements:
+- Read the whole stdin (sys.stdin.read()), split into lines/tokens and check EVERY constraint:
+  token count, integer ranges, string lengths and alphabets, relations between values
+  (e.g. l <= r, distinct elements, graph is a tree / connected, sum of n over test cases).
+- Exit with code 0 if the input is valid, call sys.exit(1) on the first violation.
+- Be tolerant to trailing whitespace and a missing final newline, nothing else.
+- Do not print anything to stdout.
+
+Answer with one ```python block only."""
+
+VALIDATOR_FIX = """Your validator is wrong: {problem}
+
+Validator code:
+```python
+{code}
+```
+
+Fix it. Answer with one ```python block only."""
+
+BRUTE = """Write a {kind} solution for this problem in Python 3.
+
+PROBLEM STATEMENT:
+{statement}
+
+Requirements:
+- {style}
+- Read from stdin, write to stdout exactly in the required output format.
+- It will only be run on SMALL inputs, so speed does not matter at all — correctness does.
+
+Answer with one ```python block only."""
+
+BRUTE_STYLES = [
+    (
+        "brute-force",
+        "Use exhaustive search / direct simulation of the definition from the statement: "
+        "try all candidates, no clever observations, no greedy shortcuts.",
+    ),
+    (
+        "straightforward reference",
+        "Implement the most direct, obviously correct algorithm. Prefer clarity over "
+        "efficiency, use Python big integers, avoid floating point when possible.",
+    ),
+    (
+        "independent brute-force",
+        "Think about the problem from scratch and solve it by trying every possibility "
+        "(recursion / itertools), written as simply as possible.",
+    ),
+]
+
+BRUTE_FIX = """Your solution gives a wrong answer on a sample test.
+
+Input:
+{input}
+Expected output:
+{expected}
+Your output:
+{actual}
+
+Code:
+```python
+{code}
+```
+
+Find the mistake and fix it. Answer with one ```python block only."""
+
+GENERATOR = """Write a random test generator for this problem in Python 3.
+
+PROBLEM STATEMENT:
+{statement}
+
+INPUT FORMAT AND CONSTRAINTS:
+{spec}
+
+The generator is run as `python3 gen.py <seed> <profile>` and prints ONE valid input to stdout.
+Use random.seed(int(sys.argv[1])). Profiles (sys.argv[2]):
+- "tiny": the smallest sizes (n = minimum value, 1, 2, 3), small values;
+- "small": sizes up to ~8, values in a small range like 1..10 so that duplicates and ties appear;
+- "edge": small sizes but values at the boundaries of the constraints (min and max values,
+  e.g. 1 and 10^9, negative extremes if allowed), equal elements, sorted/reversed arrays;
+- "max": maximum sizes and maximum values allowed by the constraints.
+If there are multiple test cases, put several (1..4) cases in one input and respect the limit on
+the total size. EVERY generated input must satisfy ALL constraints.
+
+Answer with one ```python block only."""
+
+HYPOTHESES = """You are hacking a WRONG solution, like a Codeforces hacker.
+
+PROBLEM STATEMENT:
+{statement}
+
+INPUT CONSTRAINTS:
+{spec}
+
+WRONG SOLUTION ({lang}):
+```
+{code}
+```
+{hints}
+Find the bug. Think step by step about where this code differs from a correct solution:
+integer overflow, off-by-one, wrong loop bounds, uninitialized or not-reset state between test
+cases, wrong greedy, missed edge case (n = 1, all equal, negative numbers, zero), precision,
+wrong complexity (too slow on the maximum test), recursion depth, hash collisions.
+
+Then write a Python 3 program that PRINTS one input that makes this solution fail (wrong
+answer, crash or time limit). The input must satisfy all constraints. Prefer the smallest
+input that triggers the bug; if the bug needs large input (overflow, time limit), generate it
+in a loop.
+
+Answer format: first 2-5 sentences describing the bug and the triggering input, then one
+```python block with the program that prints the test."""
+
+RETRY = """That test did not break the solution: {feedback}
+
+Think again: maybe the bug is elsewhere, or the test must be different (bigger, smaller,
+another edge case). Write a new Python 3 program that prints a better test. Explain briefly,
+then one ```python block."""
+
+TARGETED = """You are hacking a WRONG solution. Static analysis found this suspicious pattern:
+
+{attack}
+
+PROBLEM STATEMENT:
+{statement}
+
+INPUT CONSTRAINTS:
+{spec}
+
+WRONG SOLUTION ({lang}):
+```
+{code}
+```
+
+Write a Python 3 program that PRINTS one valid input exploiting exactly this weakness.
+The input must satisfy all constraints. Briefly explain, then one ```python block."""
+
+TL_ATTACK = """This solution may be too slow. Construct the WORST-CASE valid input for it.
+
+PROBLEM STATEMENT:
+{statement}
+
+INPUT CONSTRAINTS:
+{spec}
+
+SOLUTION ({lang}):
+```
+{code}
+```
+
+Analyse its time complexity and which input structure makes it do the most work (maximum n,
+specific value patterns, sorted/anti-sorted order, star/line graphs, many equal keys, anti-hash
+values). Write a Python 3 program that PRINTS that input; it must use the maximum sizes allowed
+and satisfy all constraints. Briefly explain, then one ```python block."""

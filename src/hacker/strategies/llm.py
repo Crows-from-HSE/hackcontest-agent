@@ -1,0 +1,94 @@
+"""Strategies that ask the LLM to construct a test (as a program printing it)."""
+
+from __future__ import annotations
+
+from hacker import prompts
+from hacker.analysis import run_program
+from hacker.features import detect, hints_text
+from hacker.llm import extract_code
+from hacker.strategies.base import Session
+
+MAX_CODE_CHARS = 12_000
+
+
+def _code(s: Session) -> str:
+    code = s.code
+    return code if len(code) <= MAX_CODE_CHARS else code[:MAX_CODE_CHARS] + "\n// ...truncated"
+
+
+def _try_program(s: Session, answer: str, origin: str):
+    program = extract_code(answer, "python")
+    test = run_program(program, f"{origin}.py") if program else None
+    return test, s.check(test, origin)
+
+
+class Direct:
+    """Bug hypothesis → program printing a test → judge → feedback, up to `rounds` times."""
+
+    name = "direct"
+
+    def __init__(self, rounds: int = 3):
+        self.rounds = rounds
+
+    def run(self, s: Session) -> None:
+        attacks = detect(s.code, s.lang, s.ctx.task.statement)
+        prompt = prompts.HYPOTHESES.format(
+            statement=s.ctx.task.statement,
+            spec=s.ctx.spec_text,
+            lang=s.lang,
+            code=_code(s),
+            hints=hints_text(attacks),
+        )
+        messages = [{"role": "user", "content": prompt}]
+        for r in range(self.rounds):
+            if not s.can_call_llm():
+                return
+            answer = s.chat(messages, tag=self.name, sample=r)
+            test, res = _try_program(s, answer, self.name)
+            if s.found is not None:
+                return
+            messages += [
+                {"role": "assistant", "content": answer},
+                {"role": "user", "content": prompts.RETRY.format(feedback=s.feedback(res, test))},
+            ]
+
+
+class Targeted:
+    """One LLM call per pattern found by static analysis (features.detect)."""
+
+    name = "targeted"
+
+    def __init__(self, max_attacks: int = 3):
+        self.max_attacks = max_attacks
+
+    def run(self, s: Session) -> None:
+        attacks = [
+            a for a in detect(s.code, s.lang, s.ctx.task.statement) if a.name != "complexity"
+        ]
+        for attack in attacks[: self.max_attacks]:
+            if not s.can_call_llm():
+                return
+            prompt = prompts.TARGETED.format(
+                attack=attack.text,
+                statement=s.ctx.task.statement,
+                spec=s.ctx.spec_text,
+                lang=s.lang,
+                code=_code(s),
+            )
+            answer = s.chat([{"role": "user", "content": prompt}], tag=f"targeted:{attack.name}")
+            _try_program(s, answer, f"targeted:{attack.name}")
+            if s.found is not None:
+                return
+
+
+class TimeLimit:
+    name = "tl"
+
+    def run(self, s: Session) -> None:
+        if not s.can_call_llm():
+            return
+        prompt = prompts.TL_ATTACK.format(
+            statement=s.ctx.task.statement, spec=s.ctx.spec_text, lang=s.lang, code=_code(s)
+        )
+        answer = s.chat([{"role": "user", "content": prompt}], tag=self.name)
+        _try_program(s, answer, self.name)

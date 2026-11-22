@@ -233,7 +233,7 @@ class Solution:
     """
 
     def __init__(self, source: Path, name: str | None = None):
-        self.source = Path(source)
+        self.source = Path(source).resolve()
         self.name = name or self.source.name
         self.lang = detect_lang(self.source)
         self._cmd: list[str] | None = None

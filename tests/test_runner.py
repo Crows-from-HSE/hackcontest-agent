@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from hacker.judge import ConsensusOracle, float_checker, judge, tokens_equal
 from hacker.runner import Solution, Verdict
 
@@ -96,3 +98,9 @@ def test_solution_runs_in_temp_dir(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     res = py("open('output.txt', 'w').write('x')\nprint('ok')\n").run("", 5.0)
     assert res.ok and not (tmp_path / "output.txt").exists()
+
+
+def test_relative_source_path_works_from_temp_cwd(tmp_path, monkeypatch):
+    (tmp_path / "s.py").write_text("print(7)\n")
+    monkeypatch.chdir(tmp_path)
+    assert Solution(Path("s.py")).run("", 5.0).stdout.strip() == "7"

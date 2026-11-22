@@ -24,6 +24,7 @@ from pathlib import Path
 
 from hacker.judge import tokens_equal
 from hacker.runner import CACHE_DIR, Solution, Verdict
+from hacker.task import allows_any_answer
 
 PARQUET_URL = (
     "https://huggingface.co/api/datasets/deepmind/code_contests/parquet/default/{split}/0.parquet"
@@ -104,6 +105,9 @@ def build_problem(row: dict, out_root: Path, cfg: BuildConfig) -> dict:
         return stats
     tl_raw = row.get("time_limit") or {}
     tl = (tl_raw.get("seconds") or 2) + (tl_raw.get("nanos") or 0) / 1e9
+    if allows_any_answer(row["description"]):
+        stats["reason"] = "answer not unique"
+        return stats
     tests = _tests(row, cfg)
     if len(tests) < 3:
         stats["reason"] = "too few tests"
