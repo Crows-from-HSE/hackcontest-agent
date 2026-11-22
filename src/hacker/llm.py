@@ -36,6 +36,8 @@ class LLMConfig:
     log_path: Path | None = None
     cache_dir: Path | None = None
     extra_body: dict | None = None  # provider-specific params, e.g. {"thinking": {...}}
+    max_concurrency: int = 4  # simultaneous requests (rate limits of hosted APIs)
+    rate_limit_retries: int = 8  # 429s are retried longer than other errors
 
     @classmethod
     def from_env(cls) -> LLMConfig:
@@ -59,6 +61,7 @@ class LLMConfig:
             log_path=Path(log) if log else None,
             cache_dir=Path(cache) if cache else None,
             extra_body=json.loads(extra) if extra else None,
+            max_concurrency=int(env.get("LLM_MAX_CONCURRENCY", "4")),
         )
 
 
@@ -77,6 +80,22 @@ class LLMStats:
 
 class LLMError(RuntimeError):
     pass
+
+
+def is_rate_limit(e: Exception) -> bool:
+    status = getattr(e, "status_code", None) or getattr(
+        getattr(e, "response", None), "status_code", None
+    )
+    return status == 429 or "429" in str(e) or "rate limit" in str(e).lower()
+
+
+def retry_after(e: Exception) -> float | None:
+    headers = getattr(getattr(e, "response", None), "headers", None) or {}
+    try:
+        value = float(headers.get("retry-after", ""))
+    except (TypeError, ValueError):
+        return None
+    return min(value, 300.0)
 
 
 THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
@@ -99,6 +118,7 @@ class LLM:
 
     def __post_init__(self) -> None:
         self._lock = threading.Lock()
+        self._slots = threading.Semaphore(max(1, self.config.max_concurrency))
         self._client = None
 
     @classmethod
@@ -168,17 +188,26 @@ class LLM:
 
         start = time.perf_counter()
         last_error: Exception | None = None
-        for attempt in range(self.config.max_retries + 1):
+        errors = rate_limited = 0
+        while True:
             try:
-                raw, ptok, ctok = self._complete(messages, temp, mtok)
+                with self._slots:
+                    raw, ptok, ctok = self._complete(messages, temp, mtok)
                 break
             except Exception as e:  # network, rate limit, malformed response
                 last_error = e
                 with self._lock:
                     self.stats.errors += 1
-                time.sleep(min(2**attempt, 10))
-        else:
-            raise LLMError(f"LLM call failed: {last_error}") from last_error
+                if is_rate_limit(e):
+                    rate_limited += 1
+                    if rate_limited > self.config.rate_limit_retries:
+                        raise LLMError(f"LLM rate limit persists: {e}") from e
+                    time.sleep(retry_after(e) or min(5 * 2 ** (rate_limited - 1), 120))
+                else:
+                    errors += 1
+                    if errors > self.config.max_retries:
+                        raise LLMError(f"LLM call failed: {last_error}") from last_error
+                    time.sleep(min(2**errors, 10))
         elapsed = time.perf_counter() - start
         text = strip_thinking(raw)
 

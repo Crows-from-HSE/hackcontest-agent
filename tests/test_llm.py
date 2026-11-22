@@ -55,3 +55,48 @@ def test_config_from_env(monkeypatch):
 def test_extra_body_from_env(monkeypatch):
     monkeypatch.setenv("LLM_EXTRA_BODY", '{"thinking": {"type": "disabled"}}')
     assert LLMConfig.from_env().extra_body == {"thinking": {"type": "disabled"}}
+
+
+class _RateLimited(Exception):
+    status_code = 429
+
+
+def test_rate_limit_is_retried_with_backoff(monkeypatch):
+    import hacker.llm as llm_mod
+
+    sleeps = []
+    monkeypatch.setattr(llm_mod.time, "sleep", sleeps.append)
+    calls = {"n": 0}
+
+    def flaky(messages):
+        calls["n"] += 1
+        if calls["n"] <= 4:  # more than max_retries=3 for ordinary errors
+            raise _RateLimited("Error code: 429 - Rate limit reached for requests")
+        return "ok"
+
+    llm = FakeLLM(flaky)
+    assert llm.chat("hi") == "ok"
+    assert sleeps == [5, 10, 20, 40]
+
+
+def test_analysis_survives_llm_outage(tmp_path):
+    from pathlib import Path
+
+    from hacker.analysis import Analyzer
+    from hacker.task import Task
+
+    def down(messages):
+        raise RuntimeError("connection refused")
+
+    llm = FakeLLM(down)
+    llm.config.max_retries = 0
+    task = Task.load(Path(__file__).parent.parent / "tasks" / "example")
+    import hacker.llm as llm_mod
+
+    llm_mod.time.sleep, orig = (lambda _s: None), llm_mod.time.sleep
+    try:
+        ctx = Analyzer(llm).analyze(task, tmp_path, progress=lambda _m: None)
+    finally:
+        llm_mod.time.sleep = orig
+    assert ctx.validator is not None  # human validator still used
+    assert ctx.generator is None and any("failed" in n for n in ctx.notes)
