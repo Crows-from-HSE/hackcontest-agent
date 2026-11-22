@@ -12,3 +12,4 @@ venv/
 *.out
 a.out
 experiments/runs/
+.cache/
