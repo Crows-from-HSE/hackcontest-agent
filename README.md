@@ -38,36 +38,43 @@
 Онлайн: 10 задач по 5 неверных решений, по метрике отбирают до 20 команд.
 Финал: 5 новых задач по 5 неверных решений.
 
-## Архитектура (черновик)
+## Архитектура
 
 ```
-условие + неверное решение
+условие + 5 неверных решений
         │
         ▼
-  ┌─────────────┐   стратегии генерации кандидатов
-  │  strategies │── LLM пишет тест напрямую
-  │             │── LLM пишет генератор → стресс-тест с эталоном
-  │             │── граничные случаи (min/max, переполнения, пустые)
-  └──────┬──────┘
-         ▼
-  ┌─────────────┐   validator: проверка ограничений
-  │    judge    │── запуск эталона и неверного решения
-  │             │── сравнение ответов, таймауты, коды возврата
-  └──────┬──────┘
-         ▼
+  анализ задачи (1 раз): примеры, ограничения, валидатор, оракул (брутфорсы / соседние
+  неверные решения), генератор, чекер для «выведите любой»
+        │
+        ▼
+  стратегии, от дешёвых к дорогим:
+  samples → stress → mutate → targeted → direct → tl → max
+        │ каждый кандидат
+        ▼
+  judge: валидатор → неверное решение (WA/RE/TL) → оракул → чекер
+        │
+        ▼
      контр-тест
 ```
 
-Подробности и решения фиксируем в [`docs/architecture.md`](docs/architecture.md).
+Подробности и принятые решения: [`docs/architecture.md`](docs/architecture.md).
+Что делать в день контеста: [`docs/contest-day.md`](docs/contest-day.md).
 
 ## Структура
 
 ```
 src/hacker/          код агента
-  runner.py          запуск решения с таймаутом
-  judge.py           проверка кандидата в контр-тест
+  runner.py          компиляция и запуск решений (лимиты, группы процессов)
+  judge.py           проверка кандидата, оракулы (консенсус брутфорсов, PeerOracle), чекеры
+  analysis.py        анализ задачи: примеры, spec, валидатор, брутфорсы, генератор, чекер
   strategies/        стратегии поиска
-  cli.py             точка входа
+  features.py        статический анализ кода → прицельные атаки
+  llm.py, prompts.py клиент модели и промпты
+  agent.py           оркестратор
+  evaluate.py        офлайн-метрика и отчёты
+  datasets.py        сборка офлайн-набора из CodeContests
+  cli.py             точка входа (check / solve / eval / report / fetch-cc)
 tasks/               локальные задачи для отладки (условие, эталон, неверные решения)
 experiments/         журнал экспериментов и результаты
 docs/                архитектура, материалы к защите
@@ -81,8 +88,16 @@ tests/               тесты
 git clone https://github.com/Crows-from-HSE/hackcontest-agent.git
 cd hackcontest-agent
 python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
+pip install -e ".[dev,data]"
 pytest
+
+# офлайн-набор из CodeContests и замер
+hacker fetch-cc --split valid --out data/cc_valid
+hacker eval data/cc_valid --limit 10 --name my-experiment
+hacker report experiments/runs/*/
+
+# найти контр-тесты для задачи
+hacker solve tasks/example --out answers
 ```
 
 Ключи и адрес модели кладём в `.env` (образец в `.env.example`). Сам `.env` не коммитим.
