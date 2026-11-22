@@ -107,6 +107,8 @@ class Session:
         )
         if res.is_counter_test and res.ref is None:
             self._sanity_check_crash(test, res)
+        elif res.is_counter_test and res.reason == "WA" and oracle is not self._peer_oracle:
+            self._peer_veto(test, res)
         self.attempts.append(
             Attempt(origin, res.reason, res.is_counter_test, len(test), getattr(oracle, "name", ""))
         )
@@ -130,6 +132,24 @@ class Session:
             if not any(peer.run(test, tl * 2).ok for peer in self.peers):
                 res.is_counter_test = False
                 res.reason = f"{res.reason}, but every peer fails too: input likely invalid"
+
+    def _peer_veto(self, test: str, res: JudgeResult) -> None:
+        """WA from a brute-force consensus: if ≥3 peer wrong solutions all print exactly what
+        this solution printed, the brutes (same model, same misunderstanding) are the likelier
+        culprit — veto. Never applied to a real reference."""
+        if self.ctx.oracle_is_reference or len(self.peers) < 3 or res.wrong is None:
+            return
+        agree = 0
+        for peer in self.peers:
+            out = peer.run(test, self.ctx.task.time_limit * 2)
+            if not out.ok:
+                continue
+            if not self.ctx.checker(test, res.wrong.stdout, out.stdout):
+                return  # some peer disagrees with us: no veto
+            agree += 1
+        if agree >= 3:
+            res.is_counter_test = False
+            res.reason = f"WA vetoed: all {agree} peers print the same answer, oracle suspect"
 
     def submit_unverified(self, test: str, origin: str) -> None:
         """Baseline only: accept a test without any local check."""

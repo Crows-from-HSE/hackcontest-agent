@@ -315,3 +315,27 @@ def test_crash_when_all_peers_crash_is_rejected(tmp_path):
     assert not res.is_counter_test and "every peer fails" in res.reason
     s2 = Session(ctx=ctx, wrong=crash[0], llm=FakeLLM([]), peers=[*crash[1:3], ok])
     assert s2.check(big, "t").is_counter_test
+
+
+def test_peer_veto_against_wrong_brute_consensus(tmp_path):
+    from hacker.analysis import TaskContext
+    from hacker.judge import ConsensusOracle
+    from hacker.runner import Solution
+    from hacker.strategies.base import Session
+
+    def py(code):
+        return Solution.from_code(code, ".py")
+
+    task = Task.load(EXAMPLE)
+    bad_brutes = [py(f"a, b = map(int, input().split())\nprint(a * b)  # {i}\n") for i in range(2)]
+    right = [py(f"a, b = map(int, input().split())\nprint(a + b)  # {i}\n") for i in range(4)]
+    ctx = TaskContext(
+        task=task, workdir=tmp_path, validator_trusted=True, oracle=ConsensusOracle(bad_brutes)
+    )
+    s = Session(ctx=ctx, wrong=right[0], llm=FakeLLM([]), peers=right[1:])
+    res = s.check("2 3\n", "t")
+    assert not res.is_counter_test and "vetoed" in res.reason
+    # A genuinely wrong solution still differs from the peers: no veto.
+    s2 = Session(ctx=ctx, wrong=py("print(6)\n"), llm=FakeLLM([]), peers=right[1:])
+    ctx.oracle = ConsensusOracle(right[:2])
+    assert s2.check("2 3\n", "t").is_counter_test
