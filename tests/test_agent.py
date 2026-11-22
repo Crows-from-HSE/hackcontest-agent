@@ -266,3 +266,22 @@ def test_report_table(tmp_path):
     table = report([tmp_path / "runs" / "e0", tmp_path / "runs" / "e1"])
     assert "| e1 | direct | да | 1 / 1 (100%) | +1 |" in table
     assert "Пропущено" not in table
+
+
+def test_refine_alternates_fix_and_fresh_resample(tmp_path):
+    from hacker.analysis import Analyzer
+
+    bad, good = "```python\nprint('bad')\n```", "```python\nprint('good')\n```"
+    llm = FakeLLM([bad, bad, good])
+    an = Analyzer(llm)
+    code, status = an.refine(
+        "write it",
+        "t",
+        lambda c: ("ok", None) if "good" in c else ("fail", "prints bad"),
+        attempts=4,
+        fix=lambda problem, c: f"fix: {problem}",
+    )
+    assert status == "ok" and "good" in code
+    second, third = llm.prompts[1], llm.prompts[2]
+    assert second[-1]["content"] == "fix: prints bad" and len(second) > 2  # in conversation
+    assert "IMPORTANT" in third[-1]["content"] and len(third) == 2  # system + fresh prompt

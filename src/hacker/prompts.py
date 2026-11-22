@@ -87,21 +87,14 @@ BRUTE_STYLES = [
     ),
 ]
 
-BRUTE_FIX = """Your solution gives a wrong answer on a sample test.
+BRUTE_FIX_PROBLEM = """Your solution gives a wrong answer on a sample test.
 
 Input:
 {input}
 Expected output:
 {expected}
 Your output:
-{actual}
-
-Code:
-```python
-{code}
-```
-
-Find the mistake and fix it. Answer with one ```python block only."""
+{actual}"""
 
 GENERATOR = """Write a random test generator for this problem in Python 3.
 
