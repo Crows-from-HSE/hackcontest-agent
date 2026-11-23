@@ -39,6 +39,7 @@ ONLY = os.environ.get("RUN4H_ONLY", "")
 SECONDS = float(os.environ.get("RUN4H_SECONDS", "13200"))  # default: 3h40m
 TIME_BUDGET = float(os.environ.get("RUN4H_TIME_BUDGET", "300"))
 STRATEGIES = os.environ.get("RUN4H_STRATEGIES", "")
+USE_REFERENCE = os.environ.get("RUN4H_USE_REFERENCE", "") == "1"
 
 
 def keep_system_awake() -> None:
@@ -107,7 +108,10 @@ def main() -> None:
         llm,
         strategies=resolve_strategies(STRATEGIES),
         budget=Budget(llm_calls=12, seconds=TIME_BUDGET),
+        use_reference=USE_REFERENCE,
     )
+    if USE_REFERENCE:
+        print("run4h: oracle = reference (calibration run, not contest-like)", flush=True)
     print(f"run4h: {len(tasks)} tasks, deadline in {SECONDS / 3600:.2f}h", flush=True)
     # Leave room for the last task to finish: stop starting new ones 12 min early.
     summary = evaluate(agent, tasks, NAME, Path("experiments/runs"), deadline=SECONDS - 720)
