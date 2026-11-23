@@ -90,6 +90,11 @@ class TimeLimit:
         prompt = prompts.TL_ATTACK.format(
             statement=s.ctx.task.statement, spec=s.ctx.spec_text, lang=s.lang, code=_code(s)
         )
+        if s.slow_hint:
+            spent, median, size = s.slow_hint
+            prompt += prompts.TL_HINT.format(
+                spent=spent, median=median, size=size, tl=s.ctx.task.time_limit
+            )
         answer = s.chat([{"role": "user", "content": prompt}], tag=self.name)
         _try_program(s, answer, self.name)
 

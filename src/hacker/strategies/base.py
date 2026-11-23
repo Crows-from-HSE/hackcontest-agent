@@ -48,6 +48,9 @@ class Session:
     # (priority, order, test, why). Lower priority = stronger suspicion. Used for the
     # fallback answer when no verified counter-test is found.
     suspects: list[tuple[int, int, str, str]] = field(default_factory=list)
+    # Set by slow-probe: (solution seconds, median peer seconds, test size) on a max input.
+    slow_hint: tuple[float, float, int] | None = None
+    _peer_cache: dict[int, list] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if len(self.peers) >= 3:
@@ -86,7 +89,9 @@ class Session:
         self.llm_calls += 1
         return self.llm.chat(messages, system=prompts.SYSTEM, tag=tag, sample=sample)
 
-    def check(self, test: str | None, origin: str) -> JudgeResult | None:
+    def check(
+        self, test: str | None, origin: str, trust_crash: bool | None = None
+    ) -> JudgeResult | None:
         """Judge a candidate; remembers the first counter-test. None = skipped."""
         if test is None or self.found is not None:
             return None
@@ -99,7 +104,10 @@ class Session:
         self._seen.add(h)
         ctx = self.ctx
         big = len(test) > 20_000
-        oracle = self.oracle_for(big)
+        if trust_crash is None:
+            # A brute-force oracle cannot handle big inputs: let a crash/TL count alone.
+            trust_crash = big and not ctx.oracle_is_reference
+        oracle = self.oracle_for(big or trust_crash)
         res = judge(
             test,
             oracle,
@@ -108,8 +116,7 @@ class Session:
             time_limit=ctx.task.time_limit,
             checker=ctx.checker,
             answer_unique=ctx.answer_unique,
-            # A brute-force oracle cannot handle big inputs: let a crash/TL count alone.
-            trust_crash=big and not ctx.oracle_is_reference,
+            trust_crash=trust_crash and not ctx.oracle_is_reference,
         )
         if (
             self.peer_fallback
@@ -168,10 +175,19 @@ class Session:
     def best_suspect(self) -> tuple[str, str] | None:
         return (self.suspects[0][2], self.suspects[0][3]) if self.suspects else None
 
+    def peer_runs(self, test: str) -> list:
+        """Each peer's RunResult on `test` (cached: sanity checks and timing share runs)."""
+        key = hash(test)
+        if key not in self._peer_cache:
+            if len(self._peer_cache) > 8:
+                self._peer_cache.clear()
+            tl = self.ctx.task.time_limit * 2
+            self._peer_cache[key] = [p.run(test, tl) for p in self.peers]
+        return self._peer_cache[key]
+
     def _peer_outputs(self, test: str) -> list[str | None]:
         """Each peer's stdout on `test` (None if it did not finish OK)."""
-        tl = self.ctx.task.time_limit * 2
-        return [(r.stdout if r.ok else None) for r in (p.run(test, tl) for p in self.peers)]
+        return [(r.stdout if r.ok else None) for r in self.peer_runs(test)]
 
     def _sanity_check_crash(self, test: str, res: JudgeResult) -> None:
         """RE/TL accepted without an oracle: make sure the input itself is not the problem.

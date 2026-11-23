@@ -53,3 +53,13 @@ def test_load_tasks_folder_of_tasks(tmp_path):
     build_problem(_row(), tmp_path, BuildConfig(max_tests=10))
     [task] = load_tasks(tmp_path)
     assert task.name == "1A"
+
+
+def test_largest_tests_are_always_included():
+    from hacker.datasets import _tests
+
+    row = _row()
+    big = "1 " * 5000 + "\n"
+    row["generated_tests"] = {"input": [big], "output": ["?\n"]}
+    tests = _tests(row, BuildConfig(max_tests=3))
+    assert len(tests) == 4 and tests[-1][1] == big  # 3 regular + the big one

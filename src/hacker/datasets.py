@@ -48,21 +48,36 @@ class BuildConfig:
     max_wrong: int = 5
     max_tests: int = 40
     max_test_chars: int = 2_000_000
+    # The largest tests are where TL lives; without them the set had 8 TL labels of 298.
+    big_tests: int = 3
+    big_test_chars: int = 40_000_000
     max_candidates: int = 25  # incorrect submissions tried per problem
     workers: int = max(1, (os.cpu_count() or 2) - 2)
 
 
 def _tests(row: dict, cfg: BuildConfig) -> list[tuple[str, str, str]]:
-    """(kind, input, output); public first, then private, then generated."""
-    out = []
-    total = 0
+    """(kind, input, output): public first, then private and generated up to the caps, plus
+    the `big_tests` largest inputs (they expose TL) under their own size cap."""
+    every = []
     for kind in ("public_tests", "private_tests", "generated_tests"):
         t = row.get(kind) or {}
         for inp, ans in zip(t.get("input") or [], t.get("output") or [], strict=False):
-            if len(out) >= cfg.max_tests or total + len(inp) > cfg.max_test_chars:
-                return out
-            total += len(inp)
-            out.append((kind.split("_")[0], inp, ans))
+            every.append((kind.split("_")[0], inp, ans))
+    out, total = [], 0
+    for test in every:
+        if len(out) >= cfg.max_tests or total + len(test[1]) > cfg.max_test_chars:
+            break
+        total += len(test[1])
+        out.append(test)
+    taken = {id(t) for t in out}
+    big_total = 0
+    for test in sorted(every, key=lambda t: -len(t[1]))[: cfg.big_tests]:
+        if id(test) in taken or len(test[1]) <= 1000:
+            continue
+        if big_total + len(test[1]) > cfg.big_test_chars:
+            continue
+        big_total += len(test[1])
+        out.append(test)
     return out
 
 
