@@ -12,6 +12,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
+import threading
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -39,18 +40,31 @@ def grade(task: Task, wrong: Path, test: str) -> tuple[bool, str]:
 
 
 def evaluate(
-    agent: Agent, tasks: list[Task], name: str, out_root: Path, task_parallel: int = 1
+    agent: Agent,
+    tasks: list[Task],
+    name: str,
+    out_root: Path,
+    task_parallel: int = 1,
+    deadline: float | None = None,
 ) -> dict:
+    """Run and grade. results.json is rewritten after every task (a crash or kill loses
+    nothing); with `deadline` (seconds) tasks that have not started by then are skipped."""
     out = out_root / name
     out.mkdir(parents=True, exist_ok=True)
     (out / "plan.json").write_text(
         json.dumps({"tasks": len(tasks), "pairs": sum(len(t.wrongs) for t in tasks)})
     )
     rows: list[dict] = []
+    skipped: list[str] = []
     started = time.perf_counter()
     llm_before = agent.llm.stats.as_dict()
+    lock = threading.Lock()
 
-    def run_task(task: Task) -> list[dict]:
+    def run_task(task: Task) -> None:
+        if deadline is not None and time.perf_counter() - started > deadline:
+            with lock:
+                skipped.append(task.name)
+            return
         out_rows = []
         results: list[HackResult] = agent.solve(task, out_dir=out / "answers")
         for r in results:
@@ -62,14 +76,40 @@ def evaluate(
             else:
                 row["graded"], row["grade_reason"] = False, "no test"
             out_rows.append(row)
-        return out_rows
+        with lock:
+            rows.extend(out_rows)
+            done = len({r["task"] for r in rows})
+            summary = _summary(agent, rows, name, done, started, llm_before, partial=True)
+            _write_results(out, summary, rows)
 
     # Tasks in parallel share the CPU: keep it small, TL verdicts get noisy under load.
     with ThreadPoolExecutor(max(1, task_parallel)) as pool:
-        for task_rows in pool.map(run_task, tasks):
-            rows.extend(task_rows)
-    llm_after = agent.llm.stats.as_dict()
+        for future in [pool.submit(run_task, t) for t in tasks]:
+            future.result()
+    done = len({r["task"] for r in rows})
+    summary = _summary(agent, rows, name, done, started, llm_before, partial=False)
+    if skipped:
+        summary["skipped_tasks"] = skipped
+    _write_results(out, summary, rows)
+    return summary
 
+
+def _write_results(out: Path, summary: dict, rows: list[dict]) -> None:
+    tmp = out / "results.json.tmp"
+    tmp.write_text(json.dumps({"summary": summary, "rows": rows}, indent=2, ensure_ascii=False))
+    tmp.replace(out / "results.json")
+
+
+def _summary(
+    agent: Agent,
+    rows: list[dict],
+    name: str,
+    tasks_done: int,
+    started: float,
+    llm_before: dict,
+    partial: bool,
+) -> dict:
+    llm_after = agent.llm.stats.as_dict()
     total = len(rows)
     hacked = sum(r["graded"] for r in rows)
     claimed = sum(r["found"] for r in rows)
@@ -87,7 +127,7 @@ def evaluate(
         "strategies": agent.order,
         "use_reference": agent.analyzer.use_reference,
         "use_peers": agent.use_peers,
-        "tasks": len(tasks),
+        "tasks": tasks_done,
         "pairs": total,
         "hacked": hacked,
         "hack_rate": round(hacked / total, 3) if total else 0.0,
@@ -103,9 +143,8 @@ def evaluate(
         - (llm_before["prompt_tokens"] + llm_before["completion_tokens"]),
         "seconds": round(time.perf_counter() - started, 1),
     }
-    (out / "results.json").write_text(
-        json.dumps({"summary": summary, "rows": rows}, indent=2, ensure_ascii=False)
-    )
+    if partial:
+        summary["partial"] = True
     return summary
 
 
@@ -182,8 +221,9 @@ def progress(runs_root: Path, only_active: bool = False) -> str:
         total = json.loads(plan.read_text())["pairs"] if plan.exists() else "?"
         results = d / "results.json"
         age = time.time() - log.stat().st_mtime
-        if results.exists():
-            s = json.loads(results.read_text())["summary"]
+        summary = json.loads(results.read_text())["summary"] if results.exists() else None
+        if summary is not None and not summary.get("partial"):
+            s = summary
             state = (
                 f"ГОТОВО: подтверждено {s['hacked']}/{s['pairs']} ({s['hack_rate']:.0%}), "
                 f"ложных {s['false_claims']}"
@@ -192,8 +232,10 @@ def progress(runs_root: Path, only_active: bool = False) -> str:
             state = "остановлен (лог не обновлялся >30 мин)"
         else:
             last = [ln for ln in text.splitlines() if ln.startswith("[")][-1:] or [""]
-            state = f"идёт | {last[0][:70]}"
-        if only_active and (results.exists() or age > 1800):
+            graded = f"подтверждено пока {summary['hacked']} | " if summary else ""
+            state = f"идёт | {graded}{last[0][:70]}"
+        finished = summary is not None and not summary.get("partial")
+        if only_active and (finished or age > 1800):
             continue
         lines.append(f"{name:18} {len(done):>4}/{total:<4} заявлено {claimed:>4}  {state}")
     return "\n".join(lines) or "нет прогонов"

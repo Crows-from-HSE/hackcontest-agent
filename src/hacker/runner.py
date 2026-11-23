@@ -32,6 +32,11 @@ COMPILE_TIMEOUT = 60.0
 OUTPUT_LIMIT = 64 * 1024 * 1024
 MEMORY_LIMIT_MB = int(os.environ.get("HACKER_ML_MB", "1024"))
 CACHE_DIR = Path(os.environ.get("HACKER_CACHE", Path.home() / ".cache" / "hacker"))
+IS_WINDOWS = sys.platform == "win32"
+EXE_SUFFIX = ".exe" if IS_WINDOWS else ""
+# Child processes always talk UTF-8 (Windows consoles default to cp1251/cp866 otherwise and a
+# Python solution printing non-ASCII would crash with UnicodeEncodeError → false RE).
+CHILD_ENV = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
 
 SHIM_HEADER = """#pragma once
 #include <algorithm>
@@ -142,16 +147,24 @@ _LIVE_GROUPS: set[int] = set()
 _LIVE_LOCK = threading.Lock()
 
 
+def _kill_tree(pid: int) -> None:
+    """Kill a process together with everything it spawned (its group / job)."""
+    if IS_WINDOWS:
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
+        return
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
 def kill_all_children() -> None:
     """Kill every process group we started that is still alive (on exit / SIGTERM)."""
     with _LIVE_LOCK:
         groups = list(_LIVE_GROUPS)
         _LIVE_GROUPS.clear()
     for pgid in groups:
-        try:
-            os.killpg(pgid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+        _kill_tree(pgid)
 
 
 atexit.register(kill_all_children)
@@ -178,6 +191,8 @@ def _wrap_limits(cmd: list[str], time_limit: float) -> list[str]:
     CPU limit = 2×TL + 5 s, so it never fires before our own wall-clock timeout.
     (A shell wrapper instead of preexec_fn: preexec_fn is unsafe with threads.)
     """
+    if IS_WINDOWS:  # no sh/ulimit: rely on the wall-clock timeout and taskkill /T
+        return cmd
     cpu = int(time_limit * 2) + 5
     limits = f"ulimit -t {cpu}"
     if sys.platform.startswith("linux"):
@@ -186,13 +201,10 @@ def _wrap_limits(cmd: list[str], time_limit: float) -> list[str]:
 
 
 def _kill_group(proc: subprocess.Popen) -> None:
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
+    _kill_tree(proc.pid)
     try:
         proc.kill()
-    except ProcessLookupError:
+    except (ProcessLookupError, OSError):
         pass
 
 
@@ -217,7 +229,8 @@ def run_command(
     freopen("output.txt") or generated scripts must not litter the repository.
     """
     with (
-        tempfile.TemporaryDirectory(prefix="run_") as tmpdir,
+        # ignore_cleanup_errors: on Windows a just-killed process may still hold its cwd.
+        tempfile.TemporaryDirectory(prefix="run_", ignore_cleanup_errors=True) as tmpdir,
         tempfile.TemporaryFile() as fin,
         tempfile.TemporaryFile() as fout,
         tempfile.TemporaryFile() as ferr,
@@ -226,13 +239,19 @@ def run_command(
         fin.seek(0)
         start = time.perf_counter()
         try:
+            group = (
+                {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+                if IS_WINDOWS
+                else {"start_new_session": True}
+            )
             proc = subprocess.Popen(
                 _wrap_limits(cmd, time_limit),
                 stdin=fin,
                 stdout=fout,
                 stderr=ferr,
                 cwd=cwd or tmpdir,
-                start_new_session=True,
+                env=CHILD_ENV,
+                **group,
             )
         except OSError as e:
             return RunResult(Verdict.RE, stderr=f"failed to start: {e}")
@@ -246,12 +265,10 @@ def run_command(
             _kill_group(proc)
             proc.wait()
         elapsed = time.perf_counter() - start
-        # Kill leftovers (children that outlived the parent) in any case.
-        if not timed_out:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
+        # Kill leftovers (children that outlived the parent). On Windows taskkill costs ~50 ms
+        # per call, too much for stress loops: there only timed-out runs are tree-killed.
+        if not timed_out and not IS_WINDOWS:
+            _kill_tree(proc.pid)
         with _LIVE_LOCK:
             _LIVE_GROUPS.discard(proc.pid)
         out, out_over = _read_head(fout, output_limit)
@@ -295,12 +312,13 @@ class Solution:
         digest = hashlib.sha256(self.source.read_bytes() + " ".join(compiler).encode()).hexdigest()[
             :20
         ]
-        binary = CACHE_DIR / "bin" / digest
+        binary = CACHE_DIR / "bin" / f"{digest}{EXE_SUFFIX}"
         if binary.exists():
             self._cmd = [str(binary)]
             return True
         binary.parent.mkdir(parents=True, exist_ok=True)
-        tmp = binary.with_suffix(f".tmp{os.getpid()}")
+        # MinGW appends .exe to an output name without it, so the temp name carries it too.
+        tmp = binary.parent / f"{digest}.tmp{os.getpid()}-{threading.get_ident()}{EXE_SUFFIX}"
         try:
             proc = subprocess.run(
                 [*compiler, "-o", str(tmp), str(self.source), *libs],
@@ -318,7 +336,12 @@ class Solution:
         if proc.returncode != 0:
             self.compile_error = proc.stderr
             return False
-        os.replace(tmp, binary)
+        try:
+            os.replace(tmp, binary)
+        except PermissionError:  # Windows: another thread built it and it is running now
+            if not binary.exists():
+                raise
+            tmp.unlink(missing_ok=True)
         self._cmd = [str(binary)]
         return True
 

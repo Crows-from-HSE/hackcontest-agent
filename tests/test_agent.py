@@ -375,3 +375,27 @@ def test_peers_take_over_when_brute_times_out(tmp_path):
     res = s.check("2 3\n", "t")
     assert res.is_counter_test and res.reason == "WA"
     assert s.attempts[-1].oracle.startswith("peers")
+
+
+def test_evaluate_checkpoints_and_deadline(tmp_path):
+    import shutil
+
+    for i in range(2):
+        shutil.copytree(EXAMPLE, tmp_path / "tasks" / f"t{i}")
+    from hacker.task import load_tasks
+
+    tasks = load_tasks(tmp_path / "tasks")
+    agent = _agent(tmp_path, ["direct"])
+    summary = evaluate(agent, tasks, "dl", tmp_path / "runs", deadline=0)
+    assert summary["pairs"] == 0 and summary["skipped_tasks"] == ["t0", "t1"]
+    summary = evaluate(agent, tasks, "full", tmp_path / "runs")
+    data = json.loads((tmp_path / "runs" / "full" / "results.json").read_text())
+    assert summary["hacked"] == 2 and not data["summary"].get("partial")
+
+
+def test_strategy_presets():
+    from hacker.strategies import resolve_strategies
+
+    assert resolve_strategies("free") == ["samples", "stress", "mutate", "max"]
+    assert resolve_strategies("a, b") == ["a", "b"]
+    assert resolve_strategies("") is None

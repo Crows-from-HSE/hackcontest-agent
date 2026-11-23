@@ -30,5 +30,21 @@ ALL: dict[str, type[Strategy]] = {
     "naive": Naive,  # baseline only, not in the default order
 }
 DEFAULT_ORDER = ["samples", "stress", "mutate", "targeted", "direct", "tl", "max"]
+PRESETS = {
+    # No LLM calls per pair: on qwen 7B every graded hack came from these (LOG №8),
+    # while targeted/direct/tl spent 102 calls for nothing.
+    "free": ["samples", "stress", "mutate", "max"],
+    "default": DEFAULT_ORDER,
+}
 
-__all__ = ["ALL", "DEFAULT_ORDER", "Session", "Strategy"]
+
+def resolve_strategies(spec: str | None) -> list[str] | None:
+    """ "a,b,c" or a preset name ("free", "default") → list; empty → None (default order)."""
+    if not spec:
+        return None
+    if spec in PRESETS:
+        return list(PRESETS[spec])
+    return [x.strip() for x in spec.split(",") if x.strip()]
+
+
+__all__ = ["ALL", "DEFAULT_ORDER", "PRESETS", "Session", "Strategy", "resolve_strategies"]
