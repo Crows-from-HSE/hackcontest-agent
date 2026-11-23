@@ -24,6 +24,13 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
+try:  # HACKER_* may live in .env (loaded before constants are read)
+    from dotenv import load_dotenv
+
+    load_dotenv()
+except ImportError:
+    pass
+
 CXX = os.environ.get("HACKER_CXX", "g++")
 CXXFLAGS = os.environ.get("HACKER_CXXFLAGS", "-O2 -std=c++17").split()
 CC = os.environ.get("HACKER_CC", "gcc")
