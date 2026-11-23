@@ -318,9 +318,13 @@ def test_crash_when_all_peers_crash_is_rejected(tmp_path):
     big = "1 " * 15000 + "\n"  # big test: crash is judged without an oracle
     s = Session(ctx=ctx, wrong=crash[0], llm=FakeLLM([]), peers=crash[1:])
     res = s.check(big, "t")
-    assert not res.is_counter_test and "every peer fails" in res.reason
+    assert not res.is_counter_test and "peers fail too" in res.reason
+    # One survivor out of three is not enough any more (LOG №8): the majority must live.
     s2 = Session(ctx=ctx, wrong=crash[0], llm=FakeLLM([]), peers=[*crash[1:3], ok])
-    assert s2.check(big, "t").is_counter_test
+    assert not s2.check(big, "t").is_counter_test
+    ok2 = Solution.from_code("print(2)\n", ".py")
+    s3 = Session(ctx=ctx, wrong=crash[0], llm=FakeLLM([]), peers=[crash[1], ok, ok2])
+    assert s3.check(big, "t").is_counter_test
 
 
 def test_peer_veto_against_wrong_brute_consensus(tmp_path):
@@ -405,3 +409,73 @@ def test_strategy_presets():
     assert resolve_strategies("free") == ["samples", "stress", "mutate", "max"]
     assert resolve_strategies("a, b") == ["a", "b"]
     assert resolve_strategies("") is None
+
+
+def test_wa_needs_a_peer_confirming_the_oracle(tmp_path):
+    from hacker.analysis import TaskContext
+    from hacker.judge import ConsensusOracle
+    from hacker.runner import Solution
+    from hacker.strategies.base import Session
+
+    def py(code):
+        return Solution.from_code(code, ".py")
+
+    task = Task.load(EXAMPLE)
+    wrong_brutes = [
+        py(f"a, b = map(int, input().split())\nprint(a * b)  # {i}\n") for i in range(2)
+    ]
+    ctx = TaskContext(
+        task=task, workdir=tmp_path, validator_trusted=True, oracle=ConsensusOracle(wrong_brutes)
+    )
+    target = py("a, b = map(int, input().split())\nprint(a + b)\n")
+    # Two live peers, neither prints the brutes' answer: nobody confirms the oracle.
+    peers = [
+        py("a, b = map(int, input().split())\nprint(a + b)  # p\n"),
+        py("print(-1)\n"),
+        py("raise SystemExit(1)\n"),
+    ]
+    res = Session(ctx=ctx, wrong=target, llm=FakeLLM([]), peers=peers).check("2 3\n", "t")
+    assert not res.is_counter_test and "confirms the oracle" in res.reason
+    # A peer that agrees with the oracle makes the WA stand.
+    peers.append(py("a, b = map(int, input().split())\nprint(a * b)  # p\n"))
+    res = Session(ctx=ctx, wrong=target, llm=FakeLLM([]), peers=peers).check("2 3\n", "t")
+    assert res.is_counter_test
+
+
+def test_second_opinion_fixes_overstrict_validator(tmp_path):
+    from hacker.analysis import Analyzer
+
+    strict = (
+        "```python\nimport sys\na, b = map(int, sys.stdin.read().split())\n"
+        "sys.exit(0 if a < 10 and b < 10 else 1)\n```"
+    )
+    fixed = (
+        "```python\nimport sys\nt = sys.stdin.read().split()\n"
+        "ok = len(t) == 2 and all(abs(int(x)) <= 10**18 for x in t)\nsys.exit(0 if ok else 1)\n```"
+    )
+    gen = "```python\nimport sys\nprint(10**17, 5)\n```"
+    state = {"validators": 0}
+
+    def llm(messages):
+        text = messages[-1]["content"]
+        if "describe its INPUT" in text:
+            return SPEC
+        if "input validator" in text or "validator is wrong" in text:
+            state["validators"] += 1
+            return strict if state["validators"] == 1 else fixed
+        if "random test generator" in text or "generator is wrong" in text:
+            return gen
+        if "Decide who is right" in text:
+            return '```json\n{"valid": true, "why": "10^17 is within 10^18"}\n```'
+        return BRUTE
+
+    task_dir = tmp_path / "task"
+    import shutil
+
+    shutil.copytree(EXAMPLE, task_dir)
+    (task_dir / "validator.py").unlink()  # let the model write it
+    ctx = Analyzer(FakeLLM(llm)).analyze(
+        Task.load(task_dir), tmp_path / "w", progress=lambda _m: None
+    )
+    assert ctx.must_accept and ctx.generator is not None and ctx.validator_trusted
+    assert any("second opinion" in n for n in ctx.notes)

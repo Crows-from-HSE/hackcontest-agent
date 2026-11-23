@@ -128,7 +128,7 @@ class Session:
         if res.is_counter_test and res.ref is None:
             self._sanity_check_crash(test, res)
         elif res.is_counter_test and res.reason == "WA" and oracle is not self._peer_oracle:
-            self._peer_veto(test, res)
+            self._peer_check_wa(test, res)
         self.attempts.append(
             Attempt(origin, res.reason, res.is_counter_test, len(test), getattr(oracle, "name", ""))
         )
@@ -136,40 +136,57 @@ class Session:
             self.found, self.found_test, self.found_by = res, test, origin
         return res
 
+    def _peer_outputs(self, test: str) -> list[str | None]:
+        """Each peer's stdout on `test` (None if it did not finish OK)."""
+        tl = self.ctx.task.time_limit * 2
+        return [(r.stdout if r.ok else None) for r in (p.run(test, tl) for p in self.peers)]
+
     def _sanity_check_crash(self, test: str, res: JudgeResult) -> None:
         """RE/TL accepted without an oracle: make sure the input itself is not the problem.
 
         - without a validator that accepts the samples the input may be invalid → reject;
-        - if every peer wrong solution also fails, the input is almost surely invalid (or
-          beyond any solution) rather than exposing this solution's bug → reject.
+        - if most peer wrong solutions fail too, the input is likely invalid (a weak model's
+          validator lets it through) rather than exposing this solution's bug → reject.
+          (One surviving peer was not enough: LOG №8, 5 false RE on qwen 7B.)
         """
         if not self.ctx.validator_trusted:
             res.is_counter_test = False
             res.reason = f"{res.reason} without oracle and without a validator: not trusted"
             return
         if self.peers:
-            tl = self.ctx.task.time_limit
-            if not any(peer.run(test, tl * 2).ok for peer in self.peers):
+            alive = sum(out is not None for out in self._peer_outputs(test))
+            if alive * 2 <= len(self.peers):
                 res.is_counter_test = False
-                res.reason = f"{res.reason}, but every peer fails too: input likely invalid"
+                res.reason = (
+                    f"{res.reason}, but {len(self.peers) - alive}/{len(self.peers)} peers fail "
+                    "too: input likely invalid"
+                )
 
-    def _peer_veto(self, test: str, res: JudgeResult) -> None:
-        """WA from a brute-force consensus: if ≥3 peer wrong solutions all print exactly what
-        this solution printed, the brutes (same model, same misunderstanding) are the likelier
-        culprit — veto. Never applied to a real reference."""
-        if self.ctx.oracle_is_reference or len(self.peers) < 3 or res.wrong is None:
+    def _peer_check_wa(self, test: str, res: JudgeResult) -> None:
+        """WA proven only by generated brute forces: the peers must not contradict it.
+
+        - ≥3 live peers all print exactly this solution's answer → the brutes (same model,
+          same misunderstanding) are the likelier culprit: veto;
+        - live peers exist but none prints the oracle's answer → nobody confirms the oracle:
+          reject (LOG №8: 6 false WA on qwen 7B with < 3 live peers);
+        - every peer fails on the input → it is probably invalid: reject.
+        Never applied to a real reference.
+        """
+        if self.ctx.oracle_is_reference or not self.peers or res.wrong is None or res.ref is None:
             return
-        agree = 0
-        for peer in self.peers:
-            out = peer.run(test, self.ctx.task.time_limit * 2)
-            if not out.ok:
-                continue
-            if not self.ctx.checker(test, res.wrong.stdout, out.stdout):
-                return  # some peer disagrees with us: no veto
-            agree += 1
-        if agree >= 3:
+        outs = [o for o in self._peer_outputs(test) if o is not None]
+        check = self.ctx.checker
+        same_as_us = sum(check(test, res.wrong.stdout, o) for o in outs)
+        same_as_oracle = sum(check(test, res.ref.stdout, o) for o in outs)
+        if not outs:
             res.is_counter_test = False
-            res.reason = f"WA vetoed: all {agree} peers print the same answer, oracle suspect"
+            res.reason = "WA rejected: every peer fails on this input, likely invalid"
+        elif len(outs) >= 3 and same_as_us == len(outs):
+            res.is_counter_test = False
+            res.reason = f"WA vetoed: all {len(outs)} peers print the same answer, oracle suspect"
+        elif same_as_oracle == 0:
+            res.is_counter_test = False
+            res.reason = f"WA rejected: none of {len(outs)} live peers confirms the oracle"
 
     def submit_unverified(self, test: str, origin: str) -> None:
         """Baseline only: accept a test without any local check."""
