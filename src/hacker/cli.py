@@ -76,6 +76,16 @@ def _cmd_eval(args: argparse.Namespace) -> None:
     print("\nСтрока для experiments/LOG.md:\n" + log_row(summary))
 
 
+def _cmd_import(args: argparse.Namespace) -> None:
+    from hacker.importer import import_path
+    from hacker.task import Task
+
+    for d in import_path(args.src, Path(args.out)):
+        t = Task.load(d)
+        tl = t.meta.get("time_limit", "? (default 2 s, check meta.json)")
+        print(f"{d}: {len(t.wrongs)} solutions, time limit {tl}")
+
+
 def _cmd_report(args: argparse.Namespace) -> None:
     from hacker.evaluate import report
 
@@ -157,6 +167,11 @@ def main(argv: list[str] | None = None) -> None:
     )
     _agent_args(ev)
     ev.set_defaults(func=_cmd_eval)
+
+    imp = sub.add_parser("import", help="organizers' problems (md/html/pdf/json) → task folders")
+    imp.add_argument("src", type=Path)
+    imp.add_argument("--out", default="contest")
+    imp.set_defaults(func=_cmd_import)
 
     rep = sub.add_parser("report", help="markdown table comparing experiment runs")
     rep.add_argument("runs", type=Path, nargs="+", help="experiments/runs/<name> folders")

@@ -32,8 +32,11 @@
 
 ## Работа над задачами
 
-1. Разложить каждую задачу в папку по формату `tasks/README.md`: `statement.md` и `wrong_*.cpp|py`.
-   Эталон, если дали, кладём в `ref.*`.
+1. Превратить выданное в папки задач: `hacker import <что дали> --out contest`.
+   Понимает условия в `.md/.txt/.html/.pdf/.json` и решения `*.cpp/*.c/*.py`, вытаскивает лимит времени
+   из условия. Проверить вывод: число решений и лимит времени на задачу. Если лимит не нашёлся,
+   вписать `time_limit` в `contest/<задача>/meta.json`. Эталон, если дали, положить в `ref.*`.
+   PDF: `pip install pypdf` (или `pdftotext` из poppler).
 2. Запуск:
    ```bash
    hacker solve contest/ --out answers/
