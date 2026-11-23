@@ -54,3 +54,27 @@ LLM_MODEL=qwen2.5-coder:7b
 
 - Скорость около 9 токенов в секунду на каждый из 4 параллельных запросов (Apple Silicon, 16 ГБ). Задача из 5 решений идёт 10–30 минут.
 - Частые провалы: валидатор отвергает собственные примеры, генератор падает с RE, два брутфорса ошибаются одинаково. От этого защищают мягкая самопроверка, `refine`, `PeerOracle`, `mutate` и вето соседей.
+
+## Windows + qwen: долгий прогон без присмотра
+
+Нужны Python 3.11+, MinGW-w64 `g++` в `PATH` (проверка: `g++ --version`) и ollama.
+
+```powershell
+git pull
+python -m venv .venv; .venv\Scripts\activate
+pip install -e ".[dev,data]"
+pytest -q                                   # должно быть зелёным и на Windows
+hacker fetch-cc --split valid --out data/cc_valid
+
+# .env: LLM_BASE_URL=http://localhost:11434/v1, LLM_MODEL=qwen2.5-coder:7b,
+#       LLM_MAX_CONCURRENCY=1, LLM_TIMEOUT=600
+$env:RUN4H_NAME="e9-qwen7b-v3"; $env:RUN4H_LIMIT="14"; $env:RUN4H_SECONDS="13200"
+python experiments\run4h.py
+```
+
+- `run4h.py` не даёт ноутбуку уснуть, сам поднимает ollama (`OLLAMA_EXE`, если её нет в `PATH`),
+  сохраняет `results.json` после каждой задачи и не начинает задачу за 12 минут до дедлайна.
+- Для слабой модели сравните с `RUN4H_STRATEGIES=free` (без LLM-стратегий на пару): в №8 все
+  засчитанные тесты дали samples, stress и mutate, а targeted, direct и tl потратили 102 вызова без результата.
+- Следить за прогоном: `hacker progress --watch 10` в соседнем окне.
+- Отчёт: `hacker report experiments\runs\e9-qwen7b-v3`.
