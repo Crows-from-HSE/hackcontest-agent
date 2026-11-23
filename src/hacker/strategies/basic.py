@@ -38,6 +38,52 @@ class Stress:
                     return
 
 
+class SlowProbe:
+    """Early, cheap TL probe: a couple of maximum inputs from the generator.
+
+    TL attacks used to sit at the end of the queue and almost never ran (v3 hard-25: 2 `tl`
+    and 8 `max` attempts vs 2628 stress). Here a max input is judged right after the samples
+    (a crash/TL counts with the usual sanity checks). If the solution is not caught but is
+    much slower than its peers on the same input, it is marked as a slow suspect: more max
+    inputs are tried and the LLM TL attack is moved forward with the measured times.
+    """
+
+    name = "slow-probe"
+
+    def __init__(self, seeds: int = 2, extra: int = 4, ratio: float = 3.0, tl_share: float = 0.3):
+        self.seeds = seeds
+        self.extra = extra
+        self.ratio = ratio
+        self.tl_share = tl_share
+
+    def run(self, s: Session) -> None:
+        ctx = s.ctx
+        if ctx.generator is None or (ctx.gen_profiles and "max" not in ctx.gen_profiles):
+            return
+        tl = ctx.task.time_limit
+        for seed in range(1, self.seeds + 1):
+            test = ctx.generate(2000 + seed, "max")
+            res = s.check(test, self.name, trust_crash=True)
+            if s.out_of_budget() or res is None or res.wrong is None or not res.wrong.ok:
+                continue
+            spent = res.wrong.time
+            if spent < self.tl_share * tl or not s.peers:
+                continue  # fast enough: not worth timing the peers
+            times = sorted(r.time for r in s.peer_runs(test) if r.ok)
+            if not times:
+                continue
+            median = times[len(times) // 2]
+            if spent >= self.ratio * median:
+                s.slow_hint = (spent, median, len(test))
+                for extra in range(self.extra):
+                    s.check(
+                        ctx.generate(3000 + extra, "max"), f"{self.name}:more", trust_crash=True
+                    )
+                    if s.out_of_budget():
+                        return
+                return
+
+
 class MaxStress:
     """Generator's "max" profile: aimed at TL / RE (a crash counts without the oracle)."""
 

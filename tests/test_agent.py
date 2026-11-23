@@ -406,7 +406,7 @@ def test_evaluate_checkpoints_and_deadline(tmp_path):
 def test_strategy_presets():
     from hacker.strategies import resolve_strategies
 
-    assert resolve_strategies("free") == ["samples", "stress", "mutate", "max"]
+    assert resolve_strategies("free") == ["samples", "slow-probe", "stress", "mutate", "max"]
     assert resolve_strategies("a, b") == ["a", "b"]
     assert resolve_strategies("") is None
 
@@ -522,3 +522,75 @@ def test_fallback_skips_invalid_guess(tmp_path):
     agent = Agent(FakeLLM(llm), strategies=["samples"], workdir=tmp_path / "w", parallel=1)
     [res] = agent.solve(Task.load(EXAMPLE))
     assert not res.found
+
+
+def test_slow_probe_flags_slow_solution_and_moves_tl_forward(tmp_path):
+    from hacker.analysis import TaskContext
+    from hacker.runner import Solution
+    from hacker.strategies.base import Session
+    from hacker.strategies.basic import SlowProbe
+
+    def py(code):
+        return Solution.from_code(code, ".py")
+
+    task = Task.load(EXAMPLE)  # time limit 1 s
+    gen = py("import sys\nprint(5, 7)\n")
+    slow = py("import time\ntime.sleep(0.6)\na, b = map(int, input().split())\nprint(a + b)\n")
+    peers = [py(f"a, b = map(int, input().split())\nprint(a + b)  # {i}\n") for i in range(3)]
+    ctx = TaskContext(
+        task=task,
+        workdir=tmp_path,
+        validator_trusted=True,
+        generator=gen,
+        gen_profiles=["tiny", "max"],
+    )
+    s = Session(ctx=ctx, wrong=slow, llm=FakeLLM([]), peers=peers)
+    SlowProbe(seeds=1, extra=0).run(s)
+    assert s.slow_hint is not None and s.slow_hint[0] >= 0.5 > s.slow_hint[1]
+    fast = Session(ctx=ctx, wrong=peers[0], llm=FakeLLM([]), peers=peers[1:])
+    SlowProbe(seeds=1, extra=0).run(fast)
+    assert fast.slow_hint is None
+
+    # With a slow hint the TL attack prompt carries the measured times.
+    calls = []
+
+    def llm(messages):
+        calls.append(messages[-1]["content"])
+        return "no program"
+
+    s2 = Session(ctx=ctx, wrong=slow, llm=FakeLLM(llm), peers=peers)
+    from hacker.strategies.llm import TimeLimit
+
+    s2.slow_hint = (0.6, 0.02, 4)
+    TimeLimit().run(s2)
+    assert "MEASURED" in calls[-1] and "0.60 s" in calls[-1]
+
+
+def test_tl_moves_forward_after_slow_probe(tmp_path, monkeypatch):
+    import hacker.agent as agent_mod
+
+    ran = []
+
+    def strategy(name, hint=False):
+        class S:
+            def run(self, s):
+                ran.append(name)
+                if hint:
+                    s.slow_hint = (0.9, 0.05, 10)
+
+        return S
+
+    fake_all = {
+        "slow-probe": strategy("slow-probe", hint=True),
+        "targeted": strategy("targeted"),
+        "direct": strategy("direct"),
+        "tl": strategy("tl"),
+    }
+    monkeypatch.setattr(agent_mod, "ALL", fake_all)
+    agent = Agent(FakeLLM(fake), strategies=["slow-probe"], workdir=tmp_path, fallback=False)
+    agent.order = ["slow-probe", "targeted", "direct", "tl"]
+    from hacker.analysis import TaskContext
+
+    task = Task.load(EXAMPLE)
+    agent.hack(TaskContext(task=task, workdir=tmp_path), task.wrongs[0])
+    assert ran == ["slow-probe", "tl", "targeted", "direct"]

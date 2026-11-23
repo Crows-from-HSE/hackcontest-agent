@@ -81,13 +81,20 @@ class Agent:
             peer_fallback=self.peer_fallback,
         )
         start = time.perf_counter()
-        for name in self.order:
+        order = list(self.order)
+        i = 0
+        while i < len(order):
+            name = order[i]
             if session.out_of_budget():
                 break
             try:
                 ALL[name]().run(session)
             except Exception as e:  # noqa: BLE001 — one broken strategy must not lose the pair
                 ctx.notes.append(f"{wrong_path.name}: strategy {name} crashed: {e!r}")
+            if name == "slow-probe" and session.slow_hint and "tl" in order[i + 1 :]:
+                order.remove("tl")
+                order.insert(i + 1, "tl")  # measured evidence of slowness: attack the time now
+            i += 1
         verified = session.found is not None
         if session.found_test is None and self.fallback:
             self._fallback(session)

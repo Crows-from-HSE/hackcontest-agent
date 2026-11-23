@@ -230,3 +230,9 @@ VALIDATOR'S REASON FOR REJECTING IT:
 
 Check the input against every constraint of the Input section, line by line. Answer with one
 ```json block: {{"valid": true or false, "why": "the violated constraint, or why it is fine"}}"""
+
+TL_HINT = """
+
+MEASURED: on a random maximum-size input ({size} bytes) this solution ran {spent:.2f} s while
+other solutions of the same problem needed {median:.2f} s (time limit {tl:.1f} s). It IS slow:
+find the input structure that makes it do even more work and push it over the limit."""
