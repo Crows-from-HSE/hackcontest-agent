@@ -75,7 +75,9 @@ def test_parse_samples_russian_and_english():
 
 def test_features_detect_overflow():
     task = Task.load(EXAMPLE)
-    names = {a.name for a in detect(task.wrongs[0].read_text(), "cpp", task.statement)}
+    names = {
+        a.name for a in detect(task.wrongs[0].read_text(encoding="utf-8"), "cpp", task.statement)
+    }
     assert "overflow" in names
 
 
@@ -148,7 +150,7 @@ def test_peers_hack_without_brute_or_generator(tmp_path):
     shutil.copytree(EXAMPLE, task_dir)
     for i in range(3):
         (task_dir / f"wrong_peer{i}.py").write_text(
-            f"a, b = map(int, input().split())\nprint(a + b)  # peer {i}\n"
+            f"a, b = map(int, input().split())\nprint(a + b)  # peer {i}\n", encoding="utf-8"
         )
 
     def weak(messages):
@@ -190,9 +192,9 @@ Output
 """
 ANY_CHECKER = """```python
 import sys
-n = int(open(sys.argv[1]).read())
+n = int(open(sys.argv[1], encoding="utf-8").read())
 try:
-    a, b = map(int, open(sys.argv[2]).read().split())
+    a, b = map(int, open(sys.argv[2], encoding="utf-8").read().split())
 except Exception:
     sys.exit(1)
 sys.exit(0 if 0 <= a <= b and a + b == n else 1)
@@ -202,11 +204,15 @@ sys.exit(0 if 0 <= a <= b and a + b == n else 1)
 def _any_task(tmp_path):
     d = tmp_path / "any"
     d.mkdir()
-    (d / "statement.md").write_text(ANY_STATEMENT)
-    (d / "wrong_1.py").write_text("n = int(input())\nprint(n // 2, n - n // 2 if n != 7 else 0)\n")
+    (d / "statement.md").write_text(ANY_STATEMENT, encoding="utf-8")
+    (d / "wrong_1.py").write_text(
+        "n = int(input())\nprint(n // 2, n - n // 2 if n != 7 else 0)\n", encoding="utf-8"
+    )
     for i in range(3):  # correct but different answers: peers
         a = f"({i} if n >= {2 * i} else 0)"
-        (d / f"wrong_p{i}.py").write_text(f"n = int(input())\nprint({a}, n - {a})\n")
+        (d / f"wrong_p{i}.py").write_text(
+            f"n = int(input())\nprint({a}, n - {a})\n", encoding="utf-8"
+        )
     return Task.load(d)
 
 
@@ -347,8 +353,8 @@ def test_progress_lists_runs(tmp_path):
     agent = _agent(tmp_path, ["direct"])
     evaluate(agent, [Task.load(EXAMPLE)], "e1", tmp_path / "runs")
     log = "[example] wrong_overflow.cpp: HACKED by direct (WA)\n"
-    (tmp_path / "runs" / "e1.log").write_text(log)
-    (tmp_path / "runs" / "e2.log").write_text("[example] samples: 1\n")
+    (tmp_path / "runs" / "e1.log").write_text(log, encoding="utf-8")
+    (tmp_path / "runs" / "e2.log").write_text("[example] samples: 1\n", encoding="utf-8")
     out = progress(tmp_path / "runs")
     assert "e1" in out and "1/1" in out and "ГОТОВО" in out
     assert "e2" in out and "идёт" in out
@@ -375,3 +381,27 @@ def test_peers_take_over_when_brute_times_out(tmp_path):
     res = s.check("2 3\n", "t")
     assert res.is_counter_test and res.reason == "WA"
     assert s.attempts[-1].oracle.startswith("peers")
+
+
+def test_evaluate_checkpoints_and_deadline(tmp_path):
+    import shutil
+
+    for i in range(2):
+        shutil.copytree(EXAMPLE, tmp_path / "tasks" / f"t{i}")
+    from hacker.task import load_tasks
+
+    tasks = load_tasks(tmp_path / "tasks")
+    agent = _agent(tmp_path, ["direct"])
+    summary = evaluate(agent, tasks, "dl", tmp_path / "runs", deadline=0)
+    assert summary["pairs"] == 0 and summary["skipped_tasks"] == ["t0", "t1"]
+    summary = evaluate(agent, tasks, "full", tmp_path / "runs")
+    data = json.loads((tmp_path / "runs" / "full" / "results.json").read_text(encoding="utf-8"))
+    assert summary["hacked"] == 2 and not data["summary"].get("partial")
+
+
+def test_strategy_presets():
+    from hacker.strategies import resolve_strategies
+
+    assert resolve_strategies("free") == ["samples", "stress", "mutate", "max"]
+    assert resolve_strategies("a, b") == ["a", "b"]
+    assert resolve_strategies("") is None

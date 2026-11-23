@@ -113,12 +113,13 @@ class Agent:
             d.mkdir(parents=True, exist_ok=True)
             for r in results:
                 if r.test is not None:
-                    (d / f"{Path(r.wrong).stem}.txt").write_text(r.test)
+                    (d / f"{Path(r.wrong).stem}.txt").write_text(r.test, encoding="utf-8")
             (d / "report.json").write_text(
                 json.dumps(
                     {"context": ctx.summary(), "results": [r.as_dict() for r in results]},
                     indent=2,
                     ensure_ascii=False,
-                )
+                ),
+                encoding="utf-8",
             )
         return results

@@ -19,16 +19,19 @@ from hacker.runner import Solution
 def _cmd_check(args: argparse.Namespace) -> None:
     ref, wrong = Solution(args.reference), Solution(args.wrong)
     validator = program_validator(Solution(args.validator)) if args.validator else (lambda _: True)
-    result = judge(args.test.read_text(), ref, wrong, validator=validator, time_limit=args.tl)
+    result = judge(
+        args.test.read_text(encoding="utf-8"), ref, wrong, validator=validator, time_limit=args.tl
+    )
     print(result.summary())
 
 
 def _agent(args: argparse.Namespace):
     from hacker.agent import Agent
     from hacker.llm import LLM
+    from hacker.strategies import resolve_strategies
     from hacker.strategies.base import Budget
 
-    strategies = args.strategies.split(",") if args.strategies else None
+    strategies = resolve_strategies(args.strategies)
     budget = Budget(llm_calls=args.llm_budget, seconds=args.time_budget)
     return Agent(
         LLM.from_env(),
@@ -61,7 +64,14 @@ def _cmd_eval(args: argparse.Namespace) -> None:
         tasks = [t for t in tasks if t.name in set(args.only.split(","))]
     tasks = tasks[: args.limit] if args.limit else tasks
     agent = _agent(args)
-    summary = evaluate(agent, tasks, args.name, Path(args.out), task_parallel=args.task_parallel)
+    summary = evaluate(
+        agent,
+        tasks,
+        args.name,
+        Path(args.out),
+        task_parallel=args.task_parallel,
+        deadline=args.deadline * 60 if args.deadline else None,
+    )
     print(json.dumps(summary, indent=2, ensure_ascii=False))
     print("\nСтрока для experiments/LOG.md:\n" + log_row(summary))
 
@@ -97,7 +107,10 @@ def _cmd_fetch(args: argparse.Namespace) -> None:
 
 
 def _agent_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--strategies", help="comma-separated, default: all in default order")
+    p.add_argument(
+        "--strategies",
+        help='comma-separated or a preset: "free" (no LLM per pair), "default"',
+    )
     p.add_argument("--llm-budget", type=int, default=12, help="LLM calls per pair")
     p.add_argument("--time-budget", type=float, default=600.0, help="seconds per pair")
     p.add_argument(
@@ -139,6 +152,9 @@ def main(argv: list[str] | None = None) -> None:
     ev.add_argument("--only", help="comma-separated task names")
     ev.add_argument("--out", default="experiments/runs")
     ev.add_argument("--task-parallel", type=int, default=1, help="tasks evaluated at once")
+    ev.add_argument(
+        "--deadline", type=float, default=0, help="minutes: do not start tasks after this"
+    )
     _agent_args(ev)
     ev.set_defaults(func=_cmd_eval)
 

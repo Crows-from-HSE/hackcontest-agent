@@ -40,7 +40,7 @@ def test_fake_llm_counts_logs_and_caches(tmp_path):
     assert llm.chat("hi", tag="t") == "hello"  # served from cache, FakeLLM not consumed
     assert llm.chat("hi", sample=1) == "second"
     assert llm.stats.calls == 2 and llm.stats.cached == 1
-    lines = (tmp_path / "log.jsonl").read_text().splitlines()
+    lines = (tmp_path / "log.jsonl").read_text(encoding="utf-8").splitlines()
     assert json.loads(lines[0])["tag"] == "t"
 
 

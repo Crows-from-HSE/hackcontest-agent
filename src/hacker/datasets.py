@@ -161,16 +161,16 @@ def build_problem(row: dict, out_root: Path, cfg: BuildConfig) -> dict:
     if d.exists():
         shutil.rmtree(d)
     (d / "tests").mkdir(parents=True)
-    (d / "statement.md").write_text(row["description"])
-    (d / f"ref{ref_code[0]}").write_text(ref_code[1])
+    (d / "statement.md").write_text(row["description"], encoding="utf-8")
+    (d / f"ref{ref_code[0]}").write_text(ref_code[1], encoding="utf-8")
     wrong_meta = {}
     for i, w in enumerate(chosen, 1):
         fname = f"wrong_{i}{w['suffix']}"
-        (d / fname).write_text(w["code"])
+        (d / fname).write_text(w["code"], encoding="utf-8")
         wrong_meta[fname] = {k: w[k] for k in ("verdict", "test", "passes_samples")}
     for i, (_kind, inp, ans) in enumerate(tests):
-        (d / "tests" / f"{i:03d}.in").write_text(inp)
-        (d / "tests" / f"{i:03d}.out").write_text(ans)
+        (d / "tests" / f"{i:03d}.in").write_text(inp, encoding="utf-8")
+        (d / "tests" / f"{i:03d}.out").write_text(ans, encoding="utf-8")
     meta = {
         "name": name,
         "source": f"code_contests/{row.get('source')}",
@@ -183,7 +183,7 @@ def build_problem(row: dict, out_root: Path, cfg: BuildConfig) -> dict:
         "n_public_tests": n_public,
         "wrong": wrong_meta,
     }
-    (d / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False))
+    (d / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
     stats.update(status="ok", wrong=len(chosen))
     return stats
 
@@ -207,5 +207,5 @@ def build(split: str, out_root: Path, cfg: BuildConfig) -> list[dict]:
                 if stats["status"] == "ok":
                     ok += 1
                     print(f"[{ok}] {stats['name']}: {stats['wrong']} wrong", flush=True)
-    (out_root / "build_report.json").write_text(json.dumps(results, indent=2))
+    (out_root / "build_report.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
     return results

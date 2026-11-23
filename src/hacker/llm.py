@@ -237,19 +237,19 @@ class LLM:
         if self.config.cache_dir is None:
             return None
         p = self.config.cache_dir / f"{key}.txt"
-        return p.read_text() if p.exists() else None
+        return p.read_text(encoding="utf-8") if p.exists() else None
 
     def _cache_put(self, key: str, text: str) -> None:
         if self.config.cache_dir is None:
             return
         self.config.cache_dir.mkdir(parents=True, exist_ok=True)
-        (self.config.cache_dir / f"{key}.txt").write_text(text)
+        (self.config.cache_dir / f"{key}.txt").write_text(text, encoding="utf-8")
 
     def _log(self, record: dict[str, Any]) -> None:
         if self.config.log_path is None:
             return
         self.config.log_path.parent.mkdir(parents=True, exist_ok=True)
-        with self._lock, self.config.log_path.open("a") as f:
+        with self._lock, self.config.log_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 

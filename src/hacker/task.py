@@ -67,14 +67,14 @@ class Task:
         if statement_path is None:
             raise FileNotFoundError(f"{root}: no statement.md")
         meta_path = root / "meta.json"
-        meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
+        meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
         wrongs = sorted(
             p for p in root.iterdir() if p.name.startswith("wrong") and p.suffix in SOURCE_SUFFIXES
         )
         return cls(
             name=meta.get("name", root.name),
             root=root,
-            statement=statement_path.read_text(),
+            statement=statement_path.read_text(encoding="utf-8"),
             wrongs=wrongs,
             reference=_find(root, "ref"),
             validator=(root / "validator.py") if (root / "validator.py").exists() else None,
@@ -92,7 +92,12 @@ class Task:
         out = []
         for inp in sorted(d.glob("*.in")):
             ans = inp.with_suffix(".out")
-            out.append((inp.read_text(), ans.read_text() if ans.exists() else None))
+            out.append(
+                (
+                    inp.read_text(encoding="utf-8"),
+                    ans.read_text(encoding="utf-8") if ans.exists() else None,
+                )
+            )
         return out
 
     def wrong_label(self, wrong: Path) -> dict:

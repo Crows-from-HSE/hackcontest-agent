@@ -329,7 +329,7 @@ class Analyzer:
         ctx.validator = Solution.from_code(code, ".py", name="validator.py")
         ctx.validator_trusted = True
         ctx.validator_strict = status == "ok"
-        (ctx.workdir / "validator.py").write_text(code)
+        (ctx.workdir / "validator.py").write_text(code, encoding="utf-8")
         if status == "soft":
             ctx.notes.append("validator accepts samples but is lenient on garbage input")
 
@@ -392,7 +392,7 @@ class Analyzer:
             ExternalChecker(Solution.from_code(code, ".py", name="checker.py"))
         )
         ctx.answer_unique = True  # a real checker makes WA provable again
-        (ctx.workdir / "checker.py").write_text(code)
+        (ctx.workdir / "checker.py").write_text(code, encoding="utf-8")
 
     def build_oracle(self, ctx: TaskContext) -> None:
         if self.use_reference and ctx.task.reference is not None:
@@ -446,7 +446,7 @@ class Analyzer:
             return None
         if verified_count.get(code, 0) == 0:
             ctx.notes.append(f"brute{idx} unverified: no sample it can finish")
-        (ctx.workdir / f"brute{idx}.py").write_text(code)
+        (ctx.workdir / f"brute{idx}.py").write_text(code, encoding="utf-8")
         return Solution.from_code(code, ".py", name=f"brute{idx}.py")
 
     def build_generator(self, ctx: TaskContext, attempts: int = 4) -> None:
@@ -474,7 +474,7 @@ class Analyzer:
             return
         ctx.generator = Solution.from_code(code, ".py", name="gen.py")
         ctx.gen_profiles = profiles[code]
-        (ctx.workdir / "gen.py").write_text(code)
+        (ctx.workdir / "gen.py").write_text(code, encoding="utf-8")
         if status == "soft":
             ctx.notes.append(f"generator: only profiles {ctx.gen_profiles} work")
 
@@ -544,6 +544,7 @@ class Analyzer:
                 ctx.notes.append(f"{name} step failed: {e!r}"[:300])
             progress(f"[{task.name}] {name}: {self._describe(ctx, name)}")
         (workdir / "context.json").write_text(
-            json.dumps({"spec": ctx.spec, **ctx.summary()}, indent=2, ensure_ascii=False)
+            json.dumps({"spec": ctx.spec, **ctx.summary()}, indent=2, ensure_ascii=False),
+            encoding="utf-8",
         )
         return ctx

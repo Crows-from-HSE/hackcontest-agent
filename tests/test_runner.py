@@ -1,4 +1,7 @@
+import sys
 from pathlib import Path
+
+import pytest
 
 from hacker.judge import ConsensusOracle, float_checker, judge, tokens_equal
 from hacker.runner import Solution, Verdict
@@ -101,7 +104,7 @@ def test_solution_runs_in_temp_dir(tmp_path, monkeypatch):
 
 
 def test_relative_source_path_works_from_temp_cwd(tmp_path, monkeypatch):
-    (tmp_path / "s.py").write_text("print(7)\n")
+    (tmp_path / "s.py").write_text("print(7)\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     assert Solution(Path("s.py")).run("", 5.0).stdout.strip() == "7"
 
@@ -112,6 +115,7 @@ def test_tokens_equal_yes_no_case_insensitive():
     assert not tokens_equal("", "YES", "NO")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="no ulimit on Windows")
 def test_cpu_ulimit_kills_runaway_even_without_parent_timeout():
     import subprocess
     import sys
@@ -141,3 +145,8 @@ def test_kill_all_children_stops_running_solutions():
     t.join(10)
     assert not t.is_alive() and time.perf_counter() - start < 10
     assert result["r"].verdict != Verdict.OK
+
+
+def test_python_child_prints_unicode():
+    res = py("print('привет')\n").run("", 5.0)
+    assert res.ok and res.stdout.strip() == "привет"

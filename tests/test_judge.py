@@ -8,7 +8,7 @@ EXAMPLE = Path(__file__).parent.parent / "tasks" / "example"
 
 def _write(tmp_path: Path, name: str, code: str) -> Solution:
     path = tmp_path / name
-    path.write_text(code)
+    path.write_text(code, encoding="utf-8")
     return Solution(path)
 
 
