@@ -104,7 +104,7 @@ def test_solution_runs_in_temp_dir(tmp_path, monkeypatch):
 
 
 def test_relative_source_path_works_from_temp_cwd(tmp_path, monkeypatch):
-    (tmp_path / "s.py").write_text("print(7)\n")
+    (tmp_path / "s.py").write_text("print(7)\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     assert Solution(Path("s.py")).run("", 5.0).stdout.strip() == "7"
 

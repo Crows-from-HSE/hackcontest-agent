@@ -19,7 +19,9 @@ from hacker.runner import Solution
 def _cmd_check(args: argparse.Namespace) -> None:
     ref, wrong = Solution(args.reference), Solution(args.wrong)
     validator = program_validator(Solution(args.validator)) if args.validator else (lambda _: True)
-    result = judge(args.test.read_text(), ref, wrong, validator=validator, time_limit=args.tl)
+    result = judge(
+        args.test.read_text(encoding="utf-8"), ref, wrong, validator=validator, time_limit=args.tl
+    )
     print(result.summary())
 
 

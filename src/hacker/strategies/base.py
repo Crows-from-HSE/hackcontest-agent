@@ -60,7 +60,7 @@ class Session:
 
     @property
     def code(self) -> str:
-        return self.wrong.source.read_text(errors="replace")
+        return self.wrong.source.read_text(encoding="utf-8", errors="replace")
 
     @property
     def lang(self) -> str:

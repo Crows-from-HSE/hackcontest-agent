@@ -52,7 +52,8 @@ def evaluate(
     out = out_root / name
     out.mkdir(parents=True, exist_ok=True)
     (out / "plan.json").write_text(
-        json.dumps({"tasks": len(tasks), "pairs": sum(len(t.wrongs) for t in tasks)})
+        json.dumps({"tasks": len(tasks), "pairs": sum(len(t.wrongs) for t in tasks)}),
+        encoding="utf-8",
     )
     rows: list[dict] = []
     skipped: list[str] = []
@@ -96,7 +97,10 @@ def evaluate(
 
 def _write_results(out: Path, summary: dict, rows: list[dict]) -> None:
     tmp = out / "results.json.tmp"
-    tmp.write_text(json.dumps({"summary": summary, "rows": rows}, indent=2, ensure_ascii=False))
+    tmp.write_text(
+        json.dumps({"summary": summary, "rows": rows}, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
     tmp.replace(out / "results.json")
 
 
@@ -165,7 +169,7 @@ def report(paths: list[Path]) -> str:
     for p in paths:
         f = p / "results.json" if p.is_dir() else p
         if f.exists():
-            runs.append(json.loads(f.read_text()))
+            runs.append(json.loads(f.read_text(encoding="utf-8")))
     if not runs:
         return "no results.json found"
     base = next((r for r in runs if r["summary"]["strategies"] == ["naive"]), runs[0])
@@ -214,14 +218,16 @@ def progress(runs_root: Path, only_active: bool = False) -> str:
     for log in sorted(runs_root.glob("*.log"), key=lambda p: p.stat().st_mtime):
         name = log.stem
         d = runs_root / name
-        text = log.read_text(errors="replace")
+        text = log.read_text(encoding="utf-8", errors="replace")
         done = _DONE_RE.findall(text)
         claimed = sum(1 for *_, v in done if v == "HACKED")
         plan = d / "plan.json"
-        total = json.loads(plan.read_text())["pairs"] if plan.exists() else "?"
+        total = json.loads(plan.read_text(encoding="utf-8"))["pairs"] if plan.exists() else "?"
         results = d / "results.json"
         age = time.time() - log.stat().st_mtime
-        summary = json.loads(results.read_text())["summary"] if results.exists() else None
+        summary = (
+            json.loads(results.read_text(encoding="utf-8"))["summary"] if results.exists() else None
+        )
         if summary is not None and not summary.get("partial"):
             s = summary
             state = (

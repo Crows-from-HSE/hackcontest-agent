@@ -118,7 +118,7 @@ def _shim_dir() -> Path:
     header = d / "bits" / "stdc++.h"
     if not header.exists():
         header.parent.mkdir(parents=True, exist_ok=True)
-        header.write_text(SHIM_HEADER)
+        header.write_text(SHIM_HEADER, encoding="utf-8")
     return d
 
 
@@ -305,7 +305,7 @@ class Solution:
         d.mkdir(parents=True, exist_ok=True)
         path = d / f"{digest}{suffix}"
         if not path.exists():
-            path.write_text(code)
+            path.write_text(code, encoding="utf-8")
         return cls(path, name=name)
 
     def _compile(self, compiler: list[str], libs: tuple[str, ...] = ()) -> bool:

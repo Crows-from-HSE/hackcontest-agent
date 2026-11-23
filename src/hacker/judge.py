@@ -81,7 +81,7 @@ class ExternalChecker:
             paths = []
             for name, content in (("input", test), ("output", actual), ("answer", expected)):
                 p = Path(d) / name
-                p.write_text(content)
+                p.write_text(content, encoding="utf-8")
                 paths.append(str(p))
             res = self.solution.run("", self.time_limit, args=paths)
         return res.ok

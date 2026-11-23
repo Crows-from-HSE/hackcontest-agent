@@ -45,7 +45,7 @@ def test_build_problem_labels_wrong_solutions(tmp_path):
     assert len(task.known_tests()) == 10
     verdicts = {task.wrong_label(w)["verdict"] for w in task.wrongs}
     assert verdicts == {"WA", "TL"}
-    meta = json.loads((tmp_path / "1A" / "meta.json").read_text())
+    meta = json.loads((tmp_path / "1A" / "meta.json").read_text(encoding="utf-8"))
     assert meta["time_limit"] == 1.0 and meta["cf_rating"] == 800
 
 
