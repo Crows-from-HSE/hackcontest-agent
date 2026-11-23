@@ -213,3 +213,20 @@ is no solution, output_file must say so too. Never crash on malformed output: tr
 Exit 0 if correct; otherwise print the reason to stderr and sys.exit(1).
 
 Answer with one ```python block only."""
+
+VALIDITY_JUDGE = """A validator rejected this input. Decide who is right, strictly by the statement.
+
+PROBLEM STATEMENT:
+{statement}
+
+INPUT FORMAT AND CONSTRAINTS:
+{spec}
+
+INPUT:
+{test}
+
+VALIDATOR'S REASON FOR REJECTING IT:
+{reason}
+
+Check the input against every constraint of the Input section, line by line. Answer with one
+```json block: {{"valid": true or false, "why": "the violated constraint, or why it is fine"}}"""

@@ -152,6 +152,9 @@ class TaskContext:
     oracle_is_reference: bool = False
     generator: Solution | None = None
     gen_profiles: list[str] = field(default_factory=list)
+    # Inputs the validator must accept besides the samples (validator second opinion).
+    must_accept: list[str] = field(default_factory=list)
+    gen_rejected: tuple[str, str] | None = None  # (generated input, validator's complaint)
     checker: Checker = tokens_equal
     answer_unique: bool = True
     notes: list[str] = field(default_factory=list)
@@ -335,7 +338,7 @@ class Analyzer:
 
     def _validator_problem(self, sol: Solution, ctx: TaskContext) -> tuple[bool, str | None]:
         """(is_hard_failure, problem). Empty input is rejected by the session itself."""
-        for inp, _ in ctx.samples:
+        for inp in [s for s, _ in ctx.samples] + ctx.must_accept:
             res = sol.run(inp, 10.0)
             if not res.ok:
                 why = res.stderr.strip()[-300:] or f"exit code {res.returncode}"
@@ -496,6 +499,8 @@ class Analyzer:
                 err = ctx.validation_error(test) if ctx.validator_trusted else ""
                 if err:
                     bad += 1
+                    if ctx.gen_rejected is None:
+                        ctx.gen_rejected = (test, err)
                     problem = (
                         f"profile {profile!r} produced an invalid input, e.g.\n{test[:400]}\n"
                         f"validator says: {err}"
@@ -507,6 +512,38 @@ class Analyzer:
         if not any(p in working for p in SMALL_PROFILES):
             return [], first_problem
         return working, first_problem
+
+    def second_opinion(self, ctx: TaskContext) -> None:
+        """The validator is a single point of failure: if it rejects what the generator makes,
+        every candidate of the task is lost (LOG №8, 1549_C). Let the model arbitrate one
+        rejected input; if it is valid, rewrite the validator so it must accept it and retry
+        the generator."""
+        if ctx.generator is not None or ctx.gen_rejected is None or ctx.task.validator:
+            return
+        test, err = ctx.gen_rejected
+        answer = self.llm.chat(
+            prompts.VALIDITY_JUDGE.format(
+                statement=ctx.task.statement, spec=ctx.spec_text, test=test[:3000], reason=err
+            ),
+            system=prompts.SYSTEM,
+            tag="second_opinion",
+        )
+        try:
+            verdict = extract_json(answer)
+        except ValueError:
+            return
+        if not (isinstance(verdict, dict) and verdict.get("valid") is True):
+            ctx.notes.append("second opinion: the validator was right, generator is wrong")
+            return
+        ctx.notes.append(f"second opinion: validator rejected a valid input ({err[:80]})")
+        old = (ctx.validator, ctx.validator_trusted, ctx.validator_strict)
+        ctx.must_accept.append(test)
+        ctx.gen_rejected = None
+        self.build_validator(ctx)
+        if not ctx.validator_trusted:  # could not fix it: keep the old one
+            ctx.validator, ctx.validator_trusted, ctx.validator_strict = old
+            return
+        self.build_generator(ctx)
 
     # --- entry point -----------------------------------------------------------------
 
@@ -521,6 +558,8 @@ class Analyzer:
             return type(ctx.checker).__name__ if ctx.checker is not tokens_equal else "tokens"
         if step == "oracle":
             return str(getattr(ctx.oracle, "name", None))
+        if step == "second opinion":
+            return "used" if ctx.must_accept else "not needed"
         return f"{bool(ctx.generator)} profiles={ctx.gen_profiles}"
 
     def analyze(
@@ -536,6 +575,7 @@ class Analyzer:
             ("checker", self.build_checker),
             ("oracle", self.build_oracle),
             ("generator", self.build_generator),
+            ("second opinion", self.second_opinion),
         ]
         for name, step in steps:
             try:
