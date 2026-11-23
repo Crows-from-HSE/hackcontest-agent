@@ -100,3 +100,18 @@ def test_analysis_survives_llm_outage(tmp_path):
         llm_mod.time.sleep = orig
     assert ctx.validator is not None  # human validator still used
     assert ctx.generator is None and any("failed" in n for n in ctx.notes)
+
+
+def test_offline_mode_serves_cache_and_never_calls(tmp_path):
+    import pytest
+
+    from hacker.llm import LLMError
+
+    llm = FakeLLM(["answer"])
+    llm.config.cache_dir = tmp_path
+    assert llm.chat("q") == "answer"  # fills the cache
+    llm.config.offline = True
+    assert llm.chat("q") == "answer"
+    with pytest.raises(LLMError, match="offline"):
+        llm.chat("another question")
+    assert llm.stats.calls == 1 and llm.prompts and len(llm.prompts) == 1

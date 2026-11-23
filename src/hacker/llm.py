@@ -38,6 +38,7 @@ class LLMConfig:
     extra_body: dict | None = None  # provider-specific params, e.g. {"thinking": {...}}
     max_concurrency: int = 4  # simultaneous requests (rate limits of hosted APIs)
     rate_limit_retries: int = 8  # 429s are retried longer than other errors
+    offline: bool = False  # answer only from the cache; a miss raises instead of calling
 
     @classmethod
     def from_env(cls) -> LLMConfig:
@@ -62,6 +63,7 @@ class LLMConfig:
             cache_dir=Path(cache) if cache else None,
             extra_body=json.loads(extra) if extra else None,
             max_concurrency=int(env.get("LLM_MAX_CONCURRENCY", "4")),
+            offline=env.get("LLM_OFFLINE", "") not in ("", "0", "false"),
         )
 
 
@@ -185,6 +187,10 @@ class LLM:
             with self._lock:
                 self.stats.cached += 1
             return cached
+        if self.config.offline:
+            with self._lock:
+                self.stats.errors += 1
+            raise LLMError(f"offline mode: no cached answer for tag {tag!r}")
 
         start = time.perf_counter()
         last_error: Exception | None = None
