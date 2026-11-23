@@ -103,11 +103,16 @@ class Naive:
 
     name = "naive"
 
+    @staticmethod
+    def ask(s: Session) -> str | None:
+        """One plain request for a failing test (same prompt as the baseline: cache-shared)."""
+        prompt = prompts.NAIVE.format(statement=s.ctx.task.statement, lang=s.lang, code=_code(s))
+        answer = s.chat([{"role": "user", "content": prompt}], tag="naive")
+        return extract_code(answer, "text")
+
     def run(self, s: Session) -> None:
         if not s.can_call_llm():
             return
-        prompt = prompts.NAIVE.format(statement=s.ctx.task.statement, lang=s.lang, code=_code(s))
-        answer = s.chat([{"role": "user", "content": prompt}], tag=self.name)
-        test = extract_code(answer, "text")
+        test = self.ask(s)
         if test and test.strip():
             s.submit_unverified(test, self.name)

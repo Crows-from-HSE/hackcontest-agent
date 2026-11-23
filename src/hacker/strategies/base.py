@@ -44,6 +44,10 @@ class Session:
     peer_fallback: bool = False
     _seen: set[int] = field(default_factory=set)
     _peer_oracle: PeerOracle | None = None
+    # Valid candidates on which the solution looked broken but it could not be proven:
+    # (priority, order, test, why). Lower priority = stronger suspicion. Used for the
+    # fallback answer when no verified counter-test is found.
+    suspects: list[tuple[int, int, str, str]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if len(self.peers) >= 3:
@@ -132,9 +136,37 @@ class Session:
         self.attempts.append(
             Attempt(origin, res.reason, res.is_counter_test, len(test), getattr(oracle, "name", ""))
         )
+        if not res.is_counter_test and res.valid:
+            self._remember_suspect(test, res)
         if res.is_counter_test:
             self.found, self.found_test, self.found_by = res, test, origin
         return res
+
+    # Reason prefix → priority (lower = more suspicious). Order chosen by how directly the
+    # solution itself misbehaved; measured in experiments/LOG.md (fallback runs).
+    SUSPECT_PRIORITY = (
+        ("TL not reproducible", 0),
+        ("RE not reproducible", 0),
+        ("OL not reproducible", 0),
+        ("WA rejected: none", 1),
+        ("WA unverifiable", 1),
+        ("no oracle: WA", 1),
+        ("WA vetoed", 2),
+        ("WA rejected: every peer", 3),
+        ("RE, but", 3),
+        ("TL, but", 3),
+    )
+
+    def _remember_suspect(self, test: str, res: JudgeResult) -> None:
+        for prefix, prio in self.SUSPECT_PRIORITY:
+            if res.reason.startswith(prefix):
+                self.suspects.append((prio, len(self.suspects), test, res.reason[:120]))
+                self.suspects.sort()
+                del self.suspects[5:]
+                return
+
+    def best_suspect(self) -> tuple[str, str] | None:
+        return (self.suspects[0][2], self.suspects[0][3]) if self.suspects else None
 
     def _peer_outputs(self, test: str) -> list[str | None]:
         """Each peer's stdout on `test` (None if it did not finish OK)."""
