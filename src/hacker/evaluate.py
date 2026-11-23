@@ -137,6 +137,13 @@ def _summary(
         "hack_rate": round(hacked / total, 3) if total else 0.0,
         "claimed": claimed,
         "false_claims": claimed - hacked,
+        # Verified = proven locally before submitting; fallback = best guess for the rest.
+        "verified_hacked": sum(r["graded"] and r.get("verified", True) for r in rows),
+        "fallback_submitted": sum(r["found"] and not r.get("verified", True) for r in rows),
+        "fallback_hacked": sum(r["graded"] and not r.get("verified", True) for r in rows),
+        "false_verified": sum(
+            r["found"] and r.get("verified", True) and not r["graded"] for r in rows
+        ),
         "by_strategy": dict(by_strategy),
         "by_expected_verdict": {k: f"{by_label_hit[k]}/{n}" for k, n in by_label.items()},
         # Logical requests, cache hits included: the cost the run would have without a cache.
@@ -175,9 +182,9 @@ def report(paths: list[Path]) -> str:
     base = next((r for r in runs if r["summary"]["strategies"] == ["naive"]), runs[0])
     base_hacked = base["summary"]["hacked"]
     lines = [
-        "| Эксперимент | Стратегии | Peers | Найдено / всего | Δ к baseline | Ложных | "
-        "LLM-вызовов | Время, с | Кем найдено |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| Эксперимент | Стратегии | Peers | Найдено / всего | Δ к baseline | Ложных "
+        "(подтв.) | Фолбэк: сдано → взломано | LLM-вызовов | Время, с | Кем найдено |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in runs:
         s = r["summary"]
@@ -187,8 +194,10 @@ def report(paths: list[Path]) -> str:
         found = f"{s['hacked']} / {s['pairs']} ({s['hack_rate']:.0%})"
         lines.append(
             f"| {s['name']} | {','.join(s['strategies'])} | {peers} | {found} "
-            f"| {s['hacked'] - base_hacked:+d} | {s['false_claims']} | {s['llm_calls']} "
-            f"| {s['seconds']:.0f} | {by} |"
+            f"| {s['hacked'] - base_hacked:+d} | {s['false_claims']} "
+            f"({s.get('false_verified', s['false_claims'])}) "
+            f"| {s.get('fallback_submitted', 0)} → {s.get('fallback_hacked', 0)} "
+            f"| {s['llm_calls']} | {s['seconds']:.0f} | {by} |"
         )
     # Error analysis on the best run: what was missed, by expected verdict and language.
     best = max(runs, key=lambda r: r["summary"]["hacked"])

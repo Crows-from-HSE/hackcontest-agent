@@ -41,6 +41,7 @@ def _agent(args: argparse.Namespace):
         workdir=Path(args.workdir),
         use_peers=not args.no_peers,
         peer_fallback=args.peer_fallback,
+        fallback=not args.no_fallback,
     )
 
 
@@ -120,6 +121,11 @@ def _agent_args(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument("--workdir", default=".cache/work", help="generated validators/brutes/gens")
     p.add_argument("--no-peers", action="store_true", help="ablation: no PeerOracle")
+    p.add_argument(
+        "--no-fallback",
+        action="store_true",
+        help="leave a pair empty instead of submitting an unverified best guess",
+    )
     p.add_argument(
         "--peer-fallback",
         action="store_true",

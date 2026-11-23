@@ -13,6 +13,7 @@ from hacker.llm import LLM
 from hacker.runner import Solution
 from hacker.strategies import ALL, DEFAULT_ORDER, Session
 from hacker.strategies.base import Attempt, Budget
+from hacker.strategies.llm import Naive
 
 
 @dataclass
@@ -27,6 +28,7 @@ class HackResult:
     candidates: int
     seconds: float
     attempts: list[Attempt] = field(default_factory=list)
+    verified: bool = False  # proven locally; False for fallback answers
 
     def as_dict(self, with_test: bool = False) -> dict:
         d = asdict(self)
@@ -47,7 +49,9 @@ class Agent:
         parallel: int = 5,
         use_peers: bool = True,
         peer_fallback: bool = False,
+        fallback: bool = True,
     ):
+        self.fallback = fallback
         self.use_peers = use_peers
         self.peer_fallback = peer_fallback
         unknown = set(strategies or []) - set(ALL)
@@ -84,6 +88,9 @@ class Agent:
                 ALL[name]().run(session)
             except Exception as e:  # noqa: BLE001 — one broken strategy must not lose the pair
                 ctx.notes.append(f"{wrong_path.name}: strategy {name} crashed: {e!r}")
+        verified = session.found is not None
+        if session.found_test is None and self.fallback:
+            self._fallback(session)
         found = session.found
         result = HackResult(
             task=ctx.task.name,
@@ -96,6 +103,7 @@ class Agent:
             candidates=len(session.attempts),
             seconds=round(time.perf_counter() - start, 2),
             attempts=session.attempts,
+            verified=verified,
         )
         log(
             f"[{ctx.task.name}] {wrong_path.name}: "
@@ -103,6 +111,28 @@ class Agent:
             + f" — {result.candidates} candidates, {result.llm_calls} LLM calls, {result.seconds}s"
         )
         return result
+
+    def _fallback(self, session: Session) -> None:
+        """No verified counter-test: submit the best guess instead of nothing.
+
+        Only a valid test can count, so a guess costs nothing unless wrong tests are
+        penalized (ask the organizers; disable with --no-fallback). Order: the strongest
+        suspect seen during the search, else one plain "give me a failing test" request,
+        filtered by the validator.
+        """
+        suspect = session.best_suspect()
+        if suspect is not None:
+            session.submit_unverified(suspect[0], "fallback:suspect")
+            return
+        try:
+            test = Naive.ask(session)
+        except Exception:  # noqa: BLE001 — LLM outage / offline cache miss
+            return
+        if not test or not test.strip():
+            return
+        if session.ctx.validator_trusted and not session.ctx.validate(test):
+            return
+        session.submit_unverified(test, "fallback:naive")
 
     def solve(self, task, out_dir: Path | None = None) -> list[HackResult]:
         ctx = self.prepare(task)

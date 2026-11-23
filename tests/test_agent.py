@@ -479,3 +479,46 @@ def test_second_opinion_fixes_overstrict_validator(tmp_path):
     )
     assert ctx.must_accept and ctx.generator is not None and ctx.validator_trusted
     assert any("second opinion" in n for n in ctx.notes)
+
+
+def test_fallback_prefers_suspect_then_naive(tmp_path):
+    from hacker.judge import JudgeResult
+    from hacker.runner import Solution
+    from hacker.strategies.base import Session
+
+    task = Task.load(EXAMPLE)
+    # Suspect: a TL that did not reproduce is remembered and submitted as the fallback.
+    agent = Agent(FakeLLM(fake), strategies=["samples"], workdir=tmp_path / "w", parallel=1)
+    ctx = agent.prepare(task)
+    sess = Session(ctx=ctx, wrong=Solution(task.wrongs[0]), llm=agent.llm)
+    sess._remember_suspect("7 8\n", JudgeResult(False, "WA vetoed: all 4 peers", valid=True))
+    sess._remember_suspect("1 2\n", JudgeResult(False, "TL not reproducible", valid=True))
+    assert sess.best_suspect()[0] == "1 2\n"  # stronger suspicion wins
+
+    # Naive fallback: no strategy finds anything → one plain request, validated.
+    def llm(messages):
+        text = messages[-1]["content"]
+        if "Find a test on which this solution is wrong" in text:
+            return "```\n2147483647 1\n```"
+        return fake(messages)
+
+    agent = Agent(FakeLLM(llm), strategies=["samples"], workdir=tmp_path / "w2", parallel=1)
+    [res] = agent.solve(task)
+    assert res.found and not res.verified and res.strategy == "fallback:naive"
+    summary = evaluate(agent, [task], "fb", tmp_path / "runs")
+    assert summary["fallback_submitted"] == 1 and summary["fallback_hacked"] == 1
+
+    off = Agent(FakeLLM(llm), strategies=["samples"], workdir=tmp_path / "w3", fallback=False)
+    [res] = off.solve(task)
+    assert not res.found
+
+
+def test_fallback_skips_invalid_guess(tmp_path):
+    def llm(messages):
+        if "Find a test on which this solution is wrong" in messages[-1]["content"]:
+            return "```\n1 2 3\n```"  # three numbers: the human validator rejects it
+        return fake(messages)
+
+    agent = Agent(FakeLLM(llm), strategies=["samples"], workdir=tmp_path / "w", parallel=1)
+    [res] = agent.solve(Task.load(EXAMPLE))
+    assert not res.found
