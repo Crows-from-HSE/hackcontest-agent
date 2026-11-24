@@ -118,10 +118,12 @@ class Session:
         self._seen.add(h)
         ctx = self.ctx
         big = len(test) > 20_000
-        explicit = trust_crash is not None
-        if not explicit:
+        if trust_crash is None:
             trust_crash = not ctx.oracle_is_reference
-        oracle = self.oracle_for(big or (explicit and trust_crash))
+        # The oracle depends on the input size only: a brute force on small inputs, peers on
+        # big ones. (slow-probe used to force peers on small max inputs too and got a false
+        # WA from 4 identically wrong peers — GLM easy-10 1561_A/wrong_2.)
+        oracle = self.oracle_for(big)
         res = judge(
             test,
             oracle,

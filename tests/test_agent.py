@@ -406,7 +406,7 @@ def test_evaluate_checkpoints_and_deadline(tmp_path):
 def test_strategy_presets():
     from hacker.strategies import resolve_strategies
 
-    assert resolve_strategies("free") == ["samples", "slow-probe", "stress", "mutate", "max"]
+    assert resolve_strategies("free") == ["samples", "stress", "slow-probe", "mutate", "max"]
     assert resolve_strategies("a, b") == ["a", "b"]
     assert resolve_strategies("") is None
 

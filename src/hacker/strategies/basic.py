@@ -42,7 +42,7 @@ class SlowProbe:
     """Early, cheap TL probe: a couple of maximum inputs from the generator.
 
     TL attacks used to sit at the end of the queue and almost never ran (v3 hard-25: 2 `tl`
-    and 8 `max` attempts vs 2628 stress). Here a max input is judged right after the samples
+    and 8 `max` attempts vs 2628 stress). Here a max input is judged right after stress
     (a crash/TL counts with the usual sanity checks). If the solution is not caught but is
     much slower than its peers on the same input, it is marked as a slow suspect: more max
     inputs are tried and the LLM TL attack is moved forward with the measured times.

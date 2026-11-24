@@ -5,8 +5,10 @@ A strategy gets a `Session` (task context + one wrong solution + budget) and cal
 Order is cheap → expensive (research/prompt-recipes.md, «Порядок вызовов»):
 
     samples   statement examples                         0 LLM calls
-    slow-probe  2 max inputs; much slower than peers → TL attack moves forward   0 LLM calls
     stress    generator tiny/small/edge vs oracle        0 extra LLM calls (generator is shared)
+    slow-probe  2 max inputs; much slower than peers → TL attack moves forward   0 LLM calls
+              (after stress: generated max inputs are less reliable — GLM 1551_C/wrong_4 got a
+              TL on an invalid max input before stress could find the real WA)
     mutate    structure-preserving mutations of samples  0 LLM calls
     targeted  attacks chosen by static analysis          1 call per detected pattern
     direct    bug hypothesis → test program, feedback    1–3 calls
@@ -31,11 +33,11 @@ ALL: dict[str, type[Strategy]] = {
     "max": MaxStress,
     "naive": Naive,  # baseline only, not in the default order
 }
-DEFAULT_ORDER = ["samples", "slow-probe", "stress", "mutate", "targeted", "direct", "tl", "max"]
+DEFAULT_ORDER = ["samples", "stress", "slow-probe", "mutate", "targeted", "direct", "tl", "max"]
 PRESETS = {
     # No LLM calls per pair: on qwen 7B every graded hack came from these (LOG №8),
     # while targeted/direct/tl spent 102 calls for nothing.
-    "free": ["samples", "slow-probe", "stress", "mutate", "max"],
+    "free": ["samples", "stress", "slow-probe", "mutate", "max"],
     "default": DEFAULT_ORDER,
 }
 
