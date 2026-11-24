@@ -54,7 +54,11 @@ class Session:
 
     def __post_init__(self) -> None:
         if len(self.peers) >= 3:
-            self._peer_oracle = PeerOracle(self.peers, self.ctx.checker, min_agree=3)
+            # Every peer must finish and agree: with "3 of 4" the remaining peers sharing one
+            # bug were enough for a false WA (GLM 1549_B, qwen 7B 1551_B1/1552_C, LOG №20).
+            self._peer_oracle = PeerOracle(
+                self.peers, self.ctx.checker, min_agree=max(3, len(self.peers))
+            )
 
     def oracle_for(self, big: bool):
         """Reference > brute consensus (small tests) > unanimous peers > nothing."""
@@ -117,6 +121,7 @@ class Session:
             checker=ctx.checker,
             answer_unique=ctx.answer_unique,
             trust_crash=trust_crash and not ctx.oracle_is_reference,
+            confirm_all=True,
         )
         if (
             self.peer_fallback
@@ -135,6 +140,7 @@ class Session:
                 time_limit=ctx.task.time_limit,
                 checker=ctx.checker,
                 answer_unique=ctx.answer_unique,
+                confirm_all=True,
             )
         if res.is_counter_test and res.ref is None:
             self._sanity_check_crash(test, res)
@@ -215,26 +221,22 @@ class Session:
 
         - ≥3 live peers all print exactly this solution's answer → the brutes (same model,
           same misunderstanding) are the likelier culprit: veto;
-        - live peers exist but none prints the oracle's answer → nobody confirms the oracle:
-          reject (LOG №8: 6 false WA on qwen 7B with < 3 live peers);
         - every peer fails on the input → it is probably invalid: reject.
-        Never applied to a real reference.
+        Peers that disagree with the oracle *and* with this solution do not block the WA:
+        then this solution is wrong by both accounts. (An earlier rule "some live peer must
+        confirm the oracle" rejected 102 candidates on GLM, all in pairs hacked anyway, and
+        cost a real hack on qwen 7B — LOG №19–20; removed.) Never applied to a reference.
         """
         if self.ctx.oracle_is_reference or not self.peers or res.wrong is None or res.ref is None:
             return
         outs = [o for o in self._peer_outputs(test) if o is not None]
-        check = self.ctx.checker
-        same_as_us = sum(check(test, res.wrong.stdout, o) for o in outs)
-        same_as_oracle = sum(check(test, res.ref.stdout, o) for o in outs)
+        same_as_us = sum(self.ctx.checker(test, res.wrong.stdout, o) for o in outs)
         if not outs:
             res.is_counter_test = False
             res.reason = "WA rejected: every peer fails on this input, likely invalid"
         elif len(outs) >= 3 and same_as_us == len(outs):
             res.is_counter_test = False
             res.reason = f"WA vetoed: all {len(outs)} peers print the same answer, oracle suspect"
-        elif same_as_oracle == 0:
-            res.is_counter_test = False
-            res.reason = f"WA rejected: none of {len(outs)} live peers confirms the oracle"
 
     def submit_unverified(self, test: str, origin: str) -> None:
         """Baseline only: accept a test without any local check."""

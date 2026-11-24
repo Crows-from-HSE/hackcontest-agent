@@ -411,7 +411,7 @@ def test_strategy_presets():
     assert resolve_strategies("") is None
 
 
-def test_wa_needs_a_peer_confirming_the_oracle(tmp_path):
+def test_wa_not_blocked_by_peers_that_disagree_with_everyone(tmp_path):
     from hacker.analysis import TaskContext
     from hacker.judge import ConsensusOracle
     from hacker.runner import Solution
@@ -421,25 +421,56 @@ def test_wa_needs_a_peer_confirming_the_oracle(tmp_path):
         return Solution.from_code(code, ".py")
 
     task = Task.load(EXAMPLE)
-    wrong_brutes = [
-        py(f"a, b = map(int, input().split())\nprint(a * b)  # {i}\n") for i in range(2)
-    ]
+    brutes = [py(f"a, b = map(int, input().split())\nprint(a + b)  # {i}\n") for i in range(2)]
     ctx = TaskContext(
-        task=task, workdir=tmp_path, validator_trusted=True, oracle=ConsensusOracle(wrong_brutes)
+        task=task, workdir=tmp_path, validator_trusted=True, oracle=ConsensusOracle(brutes)
     )
-    target = py("a, b = map(int, input().split())\nprint(a + b)\n")
-    # Two live peers, neither prints the brutes' answer: nobody confirms the oracle.
-    peers = [
-        py("a, b = map(int, input().split())\nprint(a + b)  # p\n"),
-        py("print(-1)\n"),
-        py("raise SystemExit(1)\n"),
-    ]
+    target = py("a, b = map(int, input().split())\nprint(a * b)\n")
+    # Peers are wrong in their own ways (as wrong solutions are): they confirm neither the
+    # oracle nor the target. That is no reason to drop the WA (LOG №19–20).
+    peers = [py("print(-1)\n"), py("print(0)\n"), py("raise SystemExit(1)\n")]
     res = Session(ctx=ctx, wrong=target, llm=FakeLLM([]), peers=peers).check("2 3\n", "t")
-    assert not res.is_counter_test and "confirms the oracle" in res.reason
-    # A peer that agrees with the oracle makes the WA stand.
-    peers.append(py("a, b = map(int, input().split())\nprint(a * b)  # p\n"))
-    res = Session(ctx=ctx, wrong=target, llm=FakeLLM([]), peers=peers).check("2 3\n", "t")
-    assert res.is_counter_test
+    assert res.is_counter_test and res.reason == "WA"
+
+
+def test_peer_oracle_needs_every_peer(tmp_path):
+    from hacker.analysis import TaskContext
+    from hacker.runner import Solution
+    from hacker.strategies.base import Session
+
+    def py(code):
+        return Solution.from_code(code, ".py")
+
+    task = Task.load(EXAMPLE)
+    ctx = TaskContext(task=task, workdir=tmp_path, validator_trusted=True)  # no brute oracle
+    target = py("a, b = map(int, input().split())\nprint(a * b)\n")
+    good = [py(f"a, b = map(int, input().split())\nprint(a + b)  # {i}\n") for i in range(3)]
+    crash = py("raise SystemExit(1)\n")
+    # 3 of 4 peers agree, one crashed: not enough any more.
+    res = Session(ctx=ctx, wrong=target, llm=FakeLLM([]), peers=[*good, crash]).check("2 3\n", "t")
+    assert not res.is_counter_test
+    res = Session(ctx=ctx, wrong=target, llm=FakeLLM([]), peers=good).check("2 3\n", "t")
+    assert res.is_counter_test and res.reason == "WA"
+
+
+def test_agent_needs_every_run_to_fail_grader_majority(tmp_path):
+    from hacker.judge import judge
+    from hacker.runner import Solution
+
+    # Fails on the 1st and 3rd run only (a counter file in a fixed place emulates flakiness).
+    state = tmp_path / "n"
+    flaky = Solution.from_code(
+        f"import pathlib\np = pathlib.Path({str(state)!r})\n"
+        "n = int(p.read_text()) if p.exists() else 0\np.write_text(str(n + 1))\n"
+        "if n % 2 == 0:\n    raise SystemExit(1)\nprint(5)\n",
+        ".py",
+    )
+    ok = Solution.from_code("print(5)\n", ".py")
+    accept = lambda _: True  # noqa: E731
+    assert judge("2 3\n", ok, flaky, accept).is_counter_test  # majority 2/3
+    state.unlink()
+    res = judge("2 3\n", ok, flaky, accept, confirm_all=True)
+    assert not res.is_counter_test and "not reproducible" in res.reason
 
 
 def test_second_opinion_fixes_overstrict_validator(tmp_path):
