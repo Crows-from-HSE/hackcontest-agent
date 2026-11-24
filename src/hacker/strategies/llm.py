@@ -26,6 +26,7 @@ class Direct:
     """Bug hypothesis → program printing a test → judge → feedback, up to `rounds` times."""
 
     name = "direct"
+    uses_llm = True
 
     def __init__(self, rounds: int = 3):
         self.rounds = rounds
@@ -57,6 +58,7 @@ class Targeted:
     """One LLM call per pattern found by static analysis (features.detect)."""
 
     name = "targeted"
+    uses_llm = True
 
     def __init__(self, max_attacks: int = 3):
         self.max_attacks = max_attacks
@@ -83,6 +85,7 @@ class Targeted:
 
 class TimeLimit:
     name = "tl"
+    uses_llm = True
 
     def run(self, s: Session) -> None:
         if not s.can_call_llm():
@@ -107,6 +110,7 @@ class Naive:
     """
 
     name = "naive"
+    uses_llm = True
 
     @staticmethod
     def ask(s: Session) -> str | None:
@@ -134,6 +138,7 @@ class DiffGen:
     """
 
     name = "diff-gen"
+    uses_llm = True
 
     def __init__(self, rounds: int = 2, seeds: int = 60):
         self.rounds = rounds

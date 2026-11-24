@@ -797,3 +797,50 @@ def test_diff_gen_stresses_generator_against_brute(tmp_path):
     DiffGen(rounds=1, seeds=40).run(s)
     assert s.found is not None and s.found_test == "3 3\n" and s.found_by == "diff-gen"
     assert "PROGRAM A (correct, slow" in prompts_seen[0] and "print(a + b)" in prompts_seen[0]
+
+
+class _Busy:
+    """A free strategy that would use the whole budget (like mutate on 1561_D1)."""
+
+    name = "busy"
+
+    def run(self, s):
+        import time
+
+        while not s.out_of_budget():
+            time.sleep(0.02)
+
+
+class _Probe:
+    """An LLM strategy that only records when it got its turn."""
+
+    name = "probe"
+    uses_llm = True
+    started: list[float] = []
+
+    def run(self, s):
+        _Probe.started.append(s.elapsed())
+
+
+def test_llm_reserve_keeps_time_for_llm_strategies(tmp_path, monkeypatch):
+    from hacker.analysis import TaskContext
+    from hacker.strategies import ALL
+    from hacker.strategies.base import Budget
+
+    monkeypatch.setitem(ALL, "busy", _Busy)
+    monkeypatch.setitem(ALL, "probe", _Probe)
+    _Probe.started.clear()
+    task = Task.load(EXAMPLE)
+    for reserve in (0.5, 0.0):
+        agent = Agent(
+            FakeLLM(fake),
+            strategies=["busy", "probe"],
+            budget=Budget(seconds=1.0, llm_reserve=reserve),
+            workdir=tmp_path,
+            fallback=False,
+        )
+        agent.hack(TaskContext(task=task, workdir=tmp_path), task.wrongs[0])
+    # With the reserve the LLM strategy starts about halfway; without it, never.
+    assert len(_Probe.started) == 1 and 0.4 < _Probe.started[0] < 0.9
+    # No LLM strategy ahead (the "free" preset) or an LLM strategy itself: no limit.
+    assert agent._soft_limit(["busy"]) is None and agent._soft_limit(["probe", "busy"]) is None

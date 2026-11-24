@@ -75,6 +75,9 @@ class LLMStats:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     seconds: float = 0.0
+    # Answers with no text: a reasoning model spent max_tokens on hidden thinking
+    # (glm-5.3-flash cannot turn thinking off: 29 of 312 `direct` calls, LOG №26).
+    empty: int = 0
 
     def as_dict(self) -> dict[str, float]:
         return dict(self.__dict__)
@@ -133,6 +136,7 @@ class LLM:
     # --- backend -----------------------------------------------------------------
 
     def _complete(self, messages: list[Message], temperature: float, max_tokens: int) -> tuple:
+        """→ (text, prompt_tokens, completion_tokens[, meta dict for the log])."""
         if self._client is None:
             from openai import OpenAI
 
@@ -149,11 +153,15 @@ class LLM:
             max_tokens=max_tokens,
             extra_body=self.config.extra_body,
         )
-        text = resp.choices[0].message.content or ""
+        choice = resp.choices[0]
+        text = choice.message.content or ""
+        meta = {"finish_reason": choice.finish_reason}
         usage = resp.usage
         if usage is None:
-            return text, 0, 0
-        return text, usage.prompt_tokens, usage.completion_tokens
+            return text, 0, 0, meta
+        details = getattr(usage, "completion_tokens_details", None)
+        meta["reasoning_tokens"] = getattr(details, "reasoning_tokens", None)
+        return text, usage.prompt_tokens, usage.completion_tokens, meta
 
     # --- public API ----------------------------------------------------------------
 
@@ -198,7 +206,9 @@ class LLM:
         while True:
             try:
                 with self._slots:
-                    raw, ptok, ctok = self._complete(messages, temp, mtok)
+                    out = self._complete(messages, temp, mtok)
+                raw, ptok, ctok = out[:3]
+                meta = out[3] if len(out) > 3 else {}
                 break
             except Exception as e:  # network, rate limit, malformed response
                 last_error = e
@@ -222,7 +232,9 @@ class LLM:
             self.stats.prompt_tokens += ptok
             self.stats.completion_tokens += ctok
             self.stats.seconds += elapsed
-        self._cache_put(key, text)
+            self.stats.empty += not text
+        if text:  # an empty answer is a failed call, not an answer to replay
+            self._cache_put(key, text)
         self._log(
             {
                 "tag": tag,
@@ -233,6 +245,7 @@ class LLM:
                 "prompt_tokens": ptok,
                 "completion_tokens": ctok,
                 "seconds": round(elapsed, 3),
+                **meta,
             }
         )
         return text

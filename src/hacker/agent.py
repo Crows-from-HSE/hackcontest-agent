@@ -12,7 +12,7 @@ from hacker.analysis import Analyzer, TaskContext, log
 from hacker.llm import LLM
 from hacker.runner import CachedSolution, Solution
 from hacker.strategies import ALL, DEFAULT_ORDER, Session
-from hacker.strategies.base import Attempt, Budget
+from hacker.strategies.base import Attempt, Budget, uses_llm
 from hacker.strategies.llm import Naive
 
 
@@ -91,10 +91,15 @@ class Agent:
             name = order[i]
             if session.out_of_budget():
                 break
+            session.soft_limit = self._soft_limit(order[i:])
+            if session.soft_limit is not None and session.elapsed() > session.soft_limit:
+                i += 1  # this free strategy is out of its share; LLM strategies still have time
+                continue
             try:
                 ALL[name]().run(session)
             except Exception as e:  # noqa: BLE001 — one broken strategy must not lose the pair
                 ctx.notes.append(f"{wrong_path.name}: strategy {name} crashed: {e!r}")
+            session.soft_limit = None
             if name == "slow-probe" and session.slow_hint and "tl" in order[i + 1 :]:
                 order.remove("tl")
                 order.insert(i + 1, "tl")  # measured evidence of slowness: attack the time now
@@ -122,6 +127,15 @@ class Agent:
             + f" — {result.candidates} candidates, {result.llm_calls} LLM calls, {result.seconds}s"
         )
         return result
+
+    def _soft_limit(self, rest: list[str]) -> float | None:
+        """Time limit for a free strategy while an LLM strategy is still ahead in `rest`."""
+        reserve = self.budget.llm_reserve
+        if reserve <= 0 or uses_llm(ALL[rest[0]]):
+            return None
+        if not any(uses_llm(ALL[n]) for n in rest[1:]):
+            return None
+        return self.budget.seconds * (1 - reserve)
 
     def _fallback(self, session: Session) -> None:
         """No verified counter-test: submit the best guess instead of nothing.
