@@ -834,7 +834,9 @@ def test_llm_reserve_keeps_time_for_llm_strategies(tmp_path, monkeypatch):
     for reserve in (0.5, 0.0):
         agent = Agent(
             FakeLLM(fake),
-            strategies=["busy", "probe"],
+            # The second free strategy is skipped (its share is used up): the LLM one must
+            # still run — in the first version the skip left the limit on and ended the pair.
+            strategies=["busy", "busy", "probe"],
             budget=Budget(seconds=1.0, llm_reserve=reserve),
             workdir=tmp_path,
             fallback=False,

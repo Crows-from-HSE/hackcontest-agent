@@ -89,12 +89,14 @@ class Agent:
         i = 0
         while i < len(order):
             name = order[i]
+            session.soft_limit = None  # a skipped strategy must not leave its share behind
             if session.out_of_budget():
                 break
-            session.soft_limit = self._soft_limit(order[i:])
-            if session.soft_limit is not None and session.elapsed() > session.soft_limit:
+            limit = self._soft_limit(order[i:])
+            if limit is not None and session.elapsed() > limit:
                 i += 1  # this free strategy is out of its share; LLM strategies still have time
                 continue
+            session.soft_limit = limit
             try:
                 ALL[name]().run(session)
             except Exception as e:  # noqa: BLE001 — one broken strategy must not lose the pair
