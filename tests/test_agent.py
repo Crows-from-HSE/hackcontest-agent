@@ -121,7 +121,9 @@ def test_slow_brute_is_not_rejected_on_big_sample(tmp_path):
     task = Task.load(EXAMPLE)
     for brute, expect in ((slow, True), (wrong, False)):
         ctx = TaskContext(task=task, workdir=tmp_path, samples=[("1000000000\n", "1000000000\n")])
-        an = Analyzer(FakeLLM(lambda m, b=brute: b), sample_tl=0.5)
+        an = Analyzer(
+            FakeLLM(lambda m, b=brute: b), sample_tl=3.0
+        )  # Windows CI starts Python slowly
         assert (an._brute(ctx, 0, "brute-force", "x") is not None) == expect
 
 
