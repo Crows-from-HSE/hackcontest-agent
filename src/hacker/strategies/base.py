@@ -15,6 +15,10 @@ class Budget:
     llm_calls: int = 12
     seconds: float = 300.0  # all measurements since №4 ran with 300 s (№17: 120 s loses ~nothing)
     judge_runs: int = 400
+    # Share of `seconds` that LLM strategies keep for themselves: free strategies running
+    # before them stop at (1 - llm_reserve) * seconds. Without it `direct` made no attempt
+    # on 7-9 of the 9-10 pairs left on hard-25 (LOG №26): stress/mutate used up all 300 s.
+    llm_reserve: float = 0.4
 
 
 @dataclass
@@ -42,6 +46,9 @@ class Session:
     peers: list[Solution] = field(default_factory=list)
     # Off by default: on hard-25 it added 0 hacks and 1 false WA (experiments/LOG.md, #7).
     peer_fallback: bool = False
+    # Seconds the current strategy may use (set by the agent for free strategies so that
+    # LLM strategies keep Budget.llm_reserve); None = the whole budget.
+    soft_limit: float | None = None
     _seen: set[int] = field(default_factory=set)
     _peer_oracle: PeerOracle | None = None
     # Valid candidates on which the solution looked broken but it could not be proven:
@@ -78,10 +85,14 @@ class Session:
     def lang(self) -> str:
         return self.wrong.lang
 
+    def elapsed(self) -> float:
+        return time.perf_counter() - self.started
+
     def out_of_budget(self) -> bool:
+        limit = self.budget.seconds if self.soft_limit is None else self.soft_limit
         return (
             self.found_test is not None
-            or time.perf_counter() - self.started > self.budget.seconds
+            or self.elapsed() > limit
             or len(self.attempts) >= self.budget.judge_runs
         )
 
@@ -309,5 +320,11 @@ class Session:
 
 class Strategy(Protocol):
     name: str
+    uses_llm: bool  # optional class attribute; absent = False (see uses_llm())
 
     def run(self, session: Session) -> None: ...
+
+
+def uses_llm(strategy: type) -> bool:
+    """Does the strategy ask the LLM per pair (and so needs a time reserve)?"""
+    return bool(getattr(strategy, "uses_llm", False))

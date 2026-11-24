@@ -761,3 +761,88 @@ def test_keep_awake_can_be_disabled(monkeypatch):
 
     monkeypatch.setenv("HACKER_NO_KEEP_AWAKE", "1")
     assert keep_awake() == "disabled"
+
+
+def test_diff_gen_stresses_generator_against_brute(tmp_path):
+    from hacker.analysis import TaskContext
+    from hacker.judge import ConsensusOracle
+    from hacker.runner import Solution
+    from hacker.strategies.base import Session
+    from hacker.strategies.llm import DiffGen
+
+    def py(code):
+        return Solution.from_code(code, ".py")
+
+    task = Task.load(EXAMPLE)
+    brutes = [py(f"a, b = map(int, input().split())\nprint(a + b)  # {i}\n") for i in range(2)]
+    ctx = TaskContext(
+        task=task,
+        workdir=tmp_path,
+        validator_trusted=True,
+        brutes=brutes,
+        oracle=ConsensusOracle(brutes),
+    )
+    wrong = py("a, b = map(int, input().split())\nprint(a + b + (a == b == 3))\n")
+    prompts_seen = []
+
+    def llm(messages):
+        prompts_seen.append(messages[-1]["content"])
+        # A family around the suspicion "equal small values": only some seeds hit a == b == 3.
+        return (
+            "B adds 1 when a == b.\n```python\nimport random, sys\n"
+            "random.seed(int(sys.argv[1]))\nx = random.randint(0, 4)\nprint(x, x)\n```"
+        )
+
+    s = Session(ctx=ctx, wrong=wrong, llm=FakeLLM(llm))
+    DiffGen(rounds=1, seeds=40).run(s)
+    assert s.found is not None and s.found_test == "3 3\n" and s.found_by == "diff-gen"
+    assert "PROGRAM A (correct, slow" in prompts_seen[0] and "print(a + b)" in prompts_seen[0]
+
+
+class _Busy:
+    """A free strategy that would use the whole budget (like mutate on 1561_D1)."""
+
+    name = "busy"
+
+    def run(self, s):
+        import time
+
+        while not s.out_of_budget():
+            time.sleep(0.02)
+
+
+class _Probe:
+    """An LLM strategy that only records when it got its turn."""
+
+    name = "probe"
+    uses_llm = True
+    started: list[float] = []
+
+    def run(self, s):
+        _Probe.started.append(s.elapsed())
+
+
+def test_llm_reserve_keeps_time_for_llm_strategies(tmp_path, monkeypatch):
+    from hacker.analysis import TaskContext
+    from hacker.strategies import ALL
+    from hacker.strategies.base import Budget
+
+    monkeypatch.setitem(ALL, "busy", _Busy)
+    monkeypatch.setitem(ALL, "probe", _Probe)
+    _Probe.started.clear()
+    task = Task.load(EXAMPLE)
+    for reserve in (0.5, 0.0):
+        agent = Agent(
+            FakeLLM(fake),
+            # The second free strategy is skipped (its share is used up): the LLM one must
+            # still run — in the first version the skip left the limit on and ended the pair.
+            strategies=["busy", "busy", "probe"],
+            budget=Budget(seconds=1.0, llm_reserve=reserve),
+            workdir=tmp_path,
+            fallback=False,
+        )
+        agent.hack(TaskContext(task=task, workdir=tmp_path), task.wrongs[0])
+    # With the reserve the LLM strategy starts about halfway; without it, never.
+    assert len(_Probe.started) == 1 and 0.4 < _Probe.started[0] < 0.9
+    # No LLM strategy ahead (the "free" preset) or an LLM strategy itself: no limit.
+    assert agent._soft_limit(["busy"]) is None and agent._soft_limit(["probe", "busy"]) is None

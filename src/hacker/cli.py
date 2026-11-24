@@ -32,7 +32,9 @@ def _agent(args: argparse.Namespace):
     from hacker.strategies.base import Budget
 
     strategies = resolve_strategies(args.strategies)
-    budget = Budget(llm_calls=args.llm_budget, seconds=args.time_budget)
+    budget = Budget(
+        llm_calls=args.llm_budget, seconds=args.time_budget, llm_reserve=args.llm_reserve
+    )
     return Agent(
         LLM.from_env(),
         strategies=strategies,
@@ -125,6 +127,12 @@ def _agent_args(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument("--llm-budget", type=int, default=12, help="LLM calls per pair")
     p.add_argument("--time-budget", type=float, default=300.0, help="seconds per pair")
+    p.add_argument(
+        "--llm-reserve",
+        type=float,
+        default=0.4,
+        help="share of --time-budget kept for LLM strategies (0: free ones may use it all)",
+    )
     p.add_argument(
         "--use-reference",
         action="store_true",

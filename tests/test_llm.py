@@ -115,3 +115,13 @@ def test_offline_mode_serves_cache_and_never_calls(tmp_path):
     with pytest.raises(LLMError, match="offline"):
         llm.chat("another question")
     assert llm.stats.calls == 1 and llm.prompts and len(llm.prompts) == 1
+
+
+def test_empty_answer_is_counted_and_not_cached(tmp_path):
+    # glm-5.3-flash sometimes spends max_tokens on hidden reasoning and returns no text:
+    # replaying that from the cache would make the failure permanent.
+    llm = FakeLLM(["", "ok"])
+    llm.config.cache_dir = tmp_path
+    assert llm.chat("q") == ""
+    assert llm.chat("q") == "ok"
+    assert llm.stats.empty == 1 and llm.stats.calls == 2
