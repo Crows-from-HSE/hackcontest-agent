@@ -10,7 +10,7 @@ from pathlib import Path
 
 from hacker.analysis import Analyzer, TaskContext, log
 from hacker.llm import LLM
-from hacker.runner import Solution
+from hacker.runner import CachedSolution, Solution
 from hacker.strategies import ALL, DEFAULT_ORDER, Session
 from hacker.strategies.base import Attempt, Budget
 from hacker.strategies.llm import Naive
@@ -71,7 +71,11 @@ class Agent:
 
     def hack(self, ctx: TaskContext, wrong_path: Path) -> HackResult:
         wrong = Solution(wrong_path)
-        peers = [Solution(p) for p in ctx.task.wrongs if p != wrong_path] if self.use_peers else []
+        peers = (
+            [CachedSolution(Solution(p), ctx.run_cache) for p in ctx.task.wrongs if p != wrong_path]
+            if self.use_peers
+            else []
+        )
         session = Session(
             ctx=ctx,
             wrong=wrong,

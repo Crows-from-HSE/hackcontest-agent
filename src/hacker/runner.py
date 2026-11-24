@@ -381,3 +381,72 @@ class Solution:
 
 def clear_cache() -> None:
     shutil.rmtree(CACHE_DIR, ignore_errors=True)
+
+
+class RunCache:
+    """Task-wide memo of deterministic runs: oracles, validator, generator, peer solutions.
+
+    The 5 pairs of a task judge the same candidates (same stress seeds, same mutation seed),
+    so without a cache every brute force, validator and peer run repeats up to 5 times.
+    Concurrent requests for one key wait for the first (the pairs run in lockstep).
+    The solution under attack is never cached: its TL/RE confirmations need fresh runs.
+    """
+
+    def __init__(self, max_items: int = 50_000, max_stdout: int = 1 << 20):
+        self._done: dict[tuple, RunResult] = {}
+        self._inflight: dict[tuple, threading.Event] = {}
+        self._lock = threading.Lock()
+        self.max_items = max_items
+        self.max_stdout = max_stdout
+        self.hits = 0
+        self.misses = 0
+
+    def run(self, sol: Solution, stdin: str, time_limit: float, args: tuple = ()) -> RunResult:
+        key = (str(sol.source), hash(stdin), len(stdin), round(time_limit, 3), tuple(args))
+        with self._lock:
+            done = self._done.get(key)
+            if done is not None:
+                self.hits += 1
+                return done
+            event = self._inflight.get(key)
+            owner = event is None
+            if owner:
+                event = self._inflight[key] = threading.Event()
+        if not owner:
+            event.wait()
+            with self._lock:
+                done = self._done.get(key)
+                if done is not None:
+                    self.hits += 1
+                    return done
+            return sol.run(stdin, time_limit, args=list(args) or None)  # owner did not store it
+        try:
+            res = sol.run(stdin, time_limit, args=list(args) or None)
+            with self._lock:
+                self.misses += 1
+                if len(res.stdout) <= self.max_stdout:
+                    if len(self._done) >= self.max_items:
+                        self._done.clear()
+                    self._done[key] = res
+            return res
+        finally:
+            with self._lock:
+                self._inflight.pop(key, None)
+            event.set()
+
+
+class CachedSolution:
+    """A Solution whose runs go through a RunCache (same interface as Solution)."""
+
+    def __init__(self, sol: Solution, cache: RunCache):
+        self.sol = sol
+        self.cache = cache
+        self.name = sol.name
+        self.source = sol.source
+        self.lang = sol.lang
+
+    def build(self) -> bool:
+        return self.sol.build()
+
+    def run(self, stdin: str, time_limit: float, args: list[str] | None = None) -> RunResult:
+        return self.cache.run(self.sol, stdin, time_limit, tuple(args or ()))
