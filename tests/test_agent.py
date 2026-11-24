@@ -733,3 +733,29 @@ def test_tl_rejected_when_peers_are_slow_too(tmp_path):
     big = "1 " * 15000 + "\n"
     res = Session(ctx=ctx, wrong=slow, llm=FakeLLM([]), peers=peers_slow).check(big, "t")
     assert not res.is_counter_test and "loaded machine" in res.reason
+
+
+def test_evaluate_resume_skips_finished_tasks(tmp_path):
+    import shutil
+
+    for i in range(2):
+        shutil.copytree(EXAMPLE, tmp_path / "tasks" / f"t{i}")
+    from hacker.task import load_tasks
+
+    tasks = load_tasks(tmp_path / "tasks")
+    llm = FakeLLM(fake)
+    agent = Agent(llm, strategies=["direct"], workdir=tmp_path / "w", parallel=1)
+    evaluate(agent, tasks[:1], "r", tmp_path / "runs")  # "interrupted" after t0
+    calls_before = llm.stats.calls
+    summary = evaluate(agent, tasks, "r", tmp_path / "runs", resume=True)
+    assert summary["pairs"] == 2 and summary["hacked"] == 2 and summary["tasks"] == 2
+    data = json.loads((tmp_path / "runs" / "r" / "results.json").read_text(encoding="utf-8"))
+    assert [r["task"] for r in data["rows"]] == ["t0", "t1"]
+    assert llm.stats.calls - calls_before <= 5  # t0 was not redone
+
+
+def test_keep_awake_can_be_disabled(monkeypatch):
+    from hacker.awake import keep_awake
+
+    monkeypatch.setenv("HACKER_NO_KEEP_AWAKE", "1")
+    assert keep_awake() == "disabled"
