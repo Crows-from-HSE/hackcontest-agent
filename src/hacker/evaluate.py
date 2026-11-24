@@ -46,9 +46,12 @@ def evaluate(
     out_root: Path,
     task_parallel: int = 1,
     deadline: float | None = None,
+    resume: bool = False,
 ) -> dict:
     """Run and grade. results.json is rewritten after every task (a crash or kill loses
-    nothing); with `deadline` (seconds) tasks that have not started by then are skipped."""
+    nothing); with `deadline` (seconds) tasks that have not started by then are skipped.
+    With `resume`, tasks already in results.json (e.g. before the laptop went to sleep or
+    was switched off) are kept and skipped; the summary covers all tasks."""
     out = out_root / name
     out.mkdir(parents=True, exist_ok=True)
     (out / "plan.json").write_text(
@@ -56,8 +59,17 @@ def evaluate(
         encoding="utf-8",
     )
     rows: list[dict] = []
+    previous_seconds = 0.0
+    results_file = out / "results.json"
+    if resume and results_file.exists():
+        data = json.loads(results_file.read_text(encoding="utf-8"))
+        rows = data["rows"]
+        previous_seconds = float(data["summary"].get("seconds", 0.0))
+        finished = {r["task"] for r in rows}
+        tasks = [t for t in tasks if t.name not in finished]
+        print(f"resume: {len(finished)} tasks already done, {len(tasks)} left", flush=True)
     skipped: list[str] = []
-    started = time.perf_counter()
+    started = time.perf_counter() - previous_seconds
     llm_before = agent.llm.stats.as_dict()
     lock = threading.Lock()
 
