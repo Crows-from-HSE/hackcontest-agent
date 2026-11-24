@@ -9,7 +9,8 @@ this wrapper only adds what a long unattended run on a laptop needs:
 
 Environment: RUN4H_NAME, RUN4H_TASKS (default data/cc_valid), RUN4H_LIMIT, RUN4H_ONLY
 (comma-separated task names), RUN4H_SECONDS (deadline), RUN4H_TIME_BUDGET (seconds per
-pair, default 300), RUN4H_STRATEGIES (comma-separated or "free"), OLLAMA_EXE.
+pair, default 300), RUN4H_STRATEGIES (comma-separated or "free"), RUN4H_RESUME=1 (continue
+an interrupted run), OLLAMA_EXE.
 """
 
 from __future__ import annotations
@@ -19,12 +20,12 @@ import os
 import shutil
 import subprocess
 import sys
-import threading
 import time
 import urllib.request
 from pathlib import Path
 
 from hacker.agent import Agent
+from hacker.awake import keep_awake
 from hacker.evaluate import evaluate, log_row
 from hacker.llm import LLM
 from hacker.runner import install_signal_handlers
@@ -40,23 +41,6 @@ SECONDS = float(os.environ.get("RUN4H_SECONDS", "13200"))  # default: 3h40m
 TIME_BUDGET = float(os.environ.get("RUN4H_TIME_BUDGET", "300"))
 STRATEGIES = os.environ.get("RUN4H_STRATEGIES", "")
 USE_REFERENCE = os.environ.get("RUN4H_USE_REFERENCE", "") == "1"
-
-
-def keep_system_awake() -> None:
-    """No idle sleep while this process lives; the display may still turn off."""
-    if sys.platform == "win32":
-        import ctypes
-
-        es_continuous, es_system_required = 0x80000000, 0x00000001
-
-        def loop() -> None:
-            while True:
-                ctypes.windll.kernel32.SetThreadExecutionState(es_continuous | es_system_required)
-                time.sleep(60)
-
-        threading.Thread(target=loop, daemon=True).start()
-    elif sys.platform == "darwin" and shutil.which("caffeinate"):
-        subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
 
 
 def _ollama_up(base: str) -> bool:
@@ -95,7 +79,7 @@ def ensure_ollama() -> None:
 
 def main() -> None:
     install_signal_handlers()
-    keep_system_awake()
+    print(f"keep-awake: {keep_awake()}", flush=True)
     llm = LLM.from_env()
     ensure_ollama()
     tasks = load_tasks(TASKS)
@@ -114,7 +98,14 @@ def main() -> None:
         print("run4h: oracle = reference (calibration run, not contest-like)", flush=True)
     print(f"run4h: {len(tasks)} tasks, deadline in {SECONDS / 3600:.2f}h", flush=True)
     # Leave room for the last task to finish: stop starting new ones 12 min early.
-    summary = evaluate(agent, tasks, NAME, Path("experiments/runs"), deadline=SECONDS - 720)
+    summary = evaluate(
+        agent,
+        tasks,
+        NAME,
+        Path("experiments/runs"),
+        deadline=SECONDS - 720,
+        resume=os.environ.get("RUN4H_RESUME", "") == "1",
+    )
     print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
     print("\nСтрока для experiments/LOG.md:\n" + log_row(summary), flush=True)
 

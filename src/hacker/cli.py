@@ -72,6 +72,7 @@ def _cmd_eval(args: argparse.Namespace) -> None:
         Path(args.out),
         task_parallel=args.task_parallel,
         deadline=args.deadline * 60 if args.deadline else None,
+        resume=args.resume,
     )
     print(json.dumps(summary, indent=2, ensure_ascii=False))
     print("\nСтрока для experiments/LOG.md:\n" + log_row(summary))
@@ -171,6 +172,11 @@ def main(argv: list[str] | None = None) -> None:
     ev.add_argument(
         "--deadline", type=float, default=0, help="minutes: do not start tasks after this"
     )
+    ev.add_argument(
+        "--resume",
+        action="store_true",
+        help="continue an interrupted run: keep tasks already in results.json",
+    )
     _agent_args(ev)
     ev.set_defaults(func=_cmd_eval)
 
@@ -200,6 +206,10 @@ def main(argv: list[str] | None = None) -> None:
     from hacker.runner import install_signal_handlers
 
     install_signal_handlers()
+    if args.cmd in ("eval", "solve"):
+        from hacker.awake import keep_awake
+
+        print(f"keep-awake: {keep_awake()}", flush=True)
     args.func(args)
 
 
