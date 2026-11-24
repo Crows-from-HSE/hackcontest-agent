@@ -625,3 +625,111 @@ def test_tl_moves_forward_after_slow_probe(tmp_path, monkeypatch):
     task = Task.load(EXAMPLE)
     agent.hack(TaskContext(task=task, workdir=tmp_path), task.wrongs[0])
     assert ran == ["slow-probe", "tl", "targeted", "direct"]
+
+
+def test_mutate_line_keeps_length_and_values():
+    import random
+
+    from hacker.strategies.basic import mutate, mutate_line
+
+    rng = random.Random(1)
+    base = ["5", "1", "4", "2", "3"]
+    seen = set()
+    for _ in range(50):
+        out = mutate_line(base, rng)
+        assert len(out) == 5 and set(out) <= set(base)
+        seen.add(tuple(out))
+    assert ("1", "2", "3", "4", "5") in seen and ("5", "4", "3", "2", "1") in seen
+    assert any(len(set(o)) == 1 for o in seen)  # all equal
+    # The first line ("5") is a count and is never reordered; structure is preserved.
+    for _ in range(30):
+        m = mutate("5\n5 1 4 2 3\n", rng, [0, 1])
+        assert len(m.split("\n")[1].split()) == 5
+
+
+def test_run_cache_dedupes_concurrent_runs(tmp_path):
+    import threading
+
+    from hacker.runner import CachedSolution, RunCache, Solution
+
+    counter = tmp_path / "count"
+    sol = Solution.from_code(
+        f"import pathlib, time\np = pathlib.Path({str(counter)!r})\n"
+        "p.write_text(str(int(p.read_text()) + 1 if p.exists() else 1))\n"
+        "time.sleep(0.3)\nprint(1)\n",
+        ".py",
+    )
+    cache = RunCache()
+    cached = CachedSolution(sol, cache)
+    out = []
+    threads = [
+        threading.Thread(target=lambda: out.append(cached.run("x\n", 5.0))) for _ in range(5)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(out) == 5 and all(r.ok for r in out)
+    assert counter.read_text() == "1" and cache.hits == 4  # ran once, four waited
+
+
+def test_crash_first_catches_crash_when_brute_is_too_slow(tmp_path):
+    from hacker.analysis import TaskContext
+    from hacker.judge import ConsensusOracle
+    from hacker.runner import Solution
+    from hacker.strategies.base import Session
+
+    def py(code):
+        return Solution.from_code(code, ".py")
+
+    task = Task.load(EXAMPLE)  # TL 1 s, brute gets 3 s
+    slow_brute = [py(f"import time\ntime.sleep(5)  # {i}\n") for i in range(2)]
+    ctx = TaskContext(
+        task=task,
+        workdir=tmp_path,
+        validator_trusted=True,
+        validator_strict=True,
+        oracle=ConsensusOracle(slow_brute),
+    )
+    crash = py("raise SystemExit(3)\n")
+    peers = [py(f"a, b = map(int, input().split())\nprint(a + b)  # {i}\n") for i in range(3)]
+    res = Session(ctx=ctx, wrong=crash, llm=FakeLLM([]), peers=peers).check("2 3\n", "t")
+    assert res.is_counter_test and res.reason == "RE"
+
+
+def test_sibling_hack_is_tried_first(tmp_path):
+    from hacker.analysis import TaskContext
+    from hacker.judge import ConsensusOracle
+    from hacker.runner import Solution
+    from hacker.strategies.base import Session
+
+    def py(code):
+        return Solution.from_code(code, ".py")
+
+    task = Task.load(EXAMPLE)
+    brutes = [py(f"a, b = map(int, input().split())\nprint(a + b)  # {i}\n") for i in range(2)]
+    ctx = TaskContext(
+        task=task, workdir=tmp_path, validator_trusted=True, oracle=ConsensusOracle(brutes)
+    )
+    ctx.shared_hacks.append("7 7\n")  # a sibling's winning test
+    wrong = py("a, b = map(int, input().split())\nprint(a + b + (a == 7))\n")
+    s = Session(ctx=ctx, wrong=wrong, llm=FakeLLM([]))
+    s.check("1 1\n", "stress")
+    assert s.found is not None and s.found_by == "sibling" and s.found_test == "7 7\n"
+
+
+def test_tl_rejected_when_peers_are_slow_too(tmp_path):
+    from hacker.analysis import TaskContext
+    from hacker.runner import Solution
+    from hacker.strategies.base import Session
+
+    def py(code):
+        return Solution.from_code(code, ".py")
+
+    task = Task.load(EXAMPLE)  # TL 1 s
+    ctx = TaskContext(task=task, workdir=tmp_path, validator_trusted=True, validator_strict=True)
+    slow = py("import time\ntime.sleep(3)\n")
+    peers_slow = [py(f"import time\ntime.sleep(0.7)\nprint(5)  # {i}\n") for i in range(3)]
+    big = "1 " * 15000 + "\n"
+    res = Session(ctx=ctx, wrong=slow, llm=FakeLLM([]), peers=peers_slow).check(big, "t")
+    assert not res.is_counter_test and "loaded machine" in res.reason

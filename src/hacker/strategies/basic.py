@@ -118,12 +118,42 @@ def boundary_values(statement: str) -> list[int]:
     return sorted(vals)
 
 
+def mutate_line(tokens: list[str], rng: random.Random) -> list[str]:
+    """Whole-array mutations that classic bugs are sensitive to: sorted / reverse-sorted
+    order (quicksort worst case, wrong two-pointer direction), reversal, all elements equal
+    (ties, duplicates), extremes swapped to the ends. Keeps the length and the values."""
+    values = [int(t) for t in tokens]
+    op = rng.randrange(5)
+    if op == 0:
+        values.sort()
+    elif op == 1:
+        values.sort(reverse=True)
+    elif op == 2:
+        values.reverse()
+    elif op == 3:
+        values = [rng.choice(values)] * len(values)
+    else:
+        lo, hi = values.index(min(values)), values.index(max(values))
+        values[0], values[lo] = values[lo], values[0]
+        hi = values.index(max(values))
+        values[-1], values[hi] = values[hi], values[-1]
+    return [str(v) for v in values]
+
+
 def mutate(test: str, rng: random.Random, bounds: list[int]) -> str:
-    """Structure-preserving mutation: change 1–3 tokens, keep the line/token layout."""
+    """Structure-preserving mutation: change 1–3 tokens, or reorder a whole line of numbers;
+    the line/token layout is kept."""
     lines = [ln.split(" ") for ln in test.rstrip("\n").split("\n")]
     cells = [(i, j) for i, ln in enumerate(lines) for j, tok in enumerate(ln) if tok]
     if not cells:
         return test
+    arrays = [
+        i for i, ln in enumerate(lines) if len(ln) >= 3 and all(_INT.fullmatch(t) for t in ln)
+    ]
+    if arrays and rng.random() < 0.3:
+        i = rng.choice(arrays)
+        lines[i] = mutate_line(lines[i], rng)
+        return "\n".join(" ".join(ln) for ln in lines) + "\n"
     for _ in range(rng.randint(1, 3)):
         i, j = rng.choice(cells)
         tok = lines[i][j]

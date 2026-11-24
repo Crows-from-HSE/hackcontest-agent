@@ -123,7 +123,7 @@ def _agent_args(p: argparse.ArgumentParser) -> None:
         help='comma-separated or a preset: "free" (no LLM per pair), "default"',
     )
     p.add_argument("--llm-budget", type=int, default=12, help="LLM calls per pair")
-    p.add_argument("--time-budget", type=float, default=600.0, help="seconds per pair")
+    p.add_argument("--time-budget", type=float, default=300.0, help="seconds per pair")
     p.add_argument(
         "--use-reference",
         action="store_true",
