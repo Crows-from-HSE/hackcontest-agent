@@ -236,3 +236,39 @@ TL_HINT = """
 MEASURED: on a random maximum-size input ({size} bytes) this solution ran {spent:.2f} s while
 other solutions of the same problem needed {median:.2f} s (time limit {tl:.1f} s). It IS slow:
 find the input structure that makes it do even more work and push it over the limit."""
+
+DIFF_GEN = """Two programs solve the same problem. Program A is CORRECT but slow (a brute force).
+Program B is fast but WRONG on some inputs. Your job: find inputs where B's output differs from A's.
+
+PROBLEM STATEMENT:
+{statement}
+
+INPUT CONSTRAINTS:
+{spec}
+
+PROGRAM A (correct, slow, Python 3):
+```
+{reference}
+```
+
+PROGRAM B (wrong, {lang}):
+```
+{code}
+```
+
+1. Compare the programs and list concrete places where B can behave differently from A: edge cases
+   B mishandles (n = 1, equal elements, zeros, negatives, boundaries), a wrong formula or
+   condition, off-by-one in loops, integer overflow, uninitialized or not-reset state between
+   test cases, a greedy choice that is not always optimal.
+2. Write a Python 3 generator: `python3 gen.py <seed>` prints ONE input from a family of SMALL
+   inputs (sizes at most 8, small values) built to trigger the differences you listed. Use
+   random.seed(int(sys.argv[1])); different seeds must give different inputs; mix the suspected
+   cases. Every input must satisfy ALL constraints. Small inputs matter: program A is slow.
+
+Briefly explain, then one ```python block with the generator."""
+
+DIFF_GEN_RETRY = """Your generator produced {produced} inputs ({invalid} violated the constraints,
+{errors} generator runs failed) and program B agreed with program A on every valid one{example}.
+
+Your hypothesis is probably wrong or the family is too narrow. Look at the programs again, pick a
+different difference, and write a new generator. Briefly explain, then one ```python block."""

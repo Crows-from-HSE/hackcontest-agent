@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from hacker.strategies.base import Session, Strategy
 from hacker.strategies.basic import MaxStress, Mutate, Samples, SlowProbe, Stress
-from hacker.strategies.llm import Direct, Naive, Targeted, TimeLimit
+from hacker.strategies.llm import DiffGen, Direct, Naive, Targeted, TimeLimit
 
 ALL: dict[str, type[Strategy]] = {
     "samples": Samples,
@@ -29,6 +29,7 @@ ALL: dict[str, type[Strategy]] = {
     "mutate": Mutate,
     "targeted": Targeted,
     "direct": Direct,
+    "diff-gen": DiffGen,
     "tl": TimeLimit,
     "max": MaxStress,
     "naive": Naive,  # baseline only, not in the default order

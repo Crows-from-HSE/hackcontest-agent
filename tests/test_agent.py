@@ -761,3 +761,39 @@ def test_keep_awake_can_be_disabled(monkeypatch):
 
     monkeypatch.setenv("HACKER_NO_KEEP_AWAKE", "1")
     assert keep_awake() == "disabled"
+
+
+def test_diff_gen_stresses_generator_against_brute(tmp_path):
+    from hacker.analysis import TaskContext
+    from hacker.judge import ConsensusOracle
+    from hacker.runner import Solution
+    from hacker.strategies.base import Session
+    from hacker.strategies.llm import DiffGen
+
+    def py(code):
+        return Solution.from_code(code, ".py")
+
+    task = Task.load(EXAMPLE)
+    brutes = [py(f"a, b = map(int, input().split())\nprint(a + b)  # {i}\n") for i in range(2)]
+    ctx = TaskContext(
+        task=task,
+        workdir=tmp_path,
+        validator_trusted=True,
+        brutes=brutes,
+        oracle=ConsensusOracle(brutes),
+    )
+    wrong = py("a, b = map(int, input().split())\nprint(a + b + (a == b == 3))\n")
+    prompts_seen = []
+
+    def llm(messages):
+        prompts_seen.append(messages[-1]["content"])
+        # A family around the suspicion "equal small values": only some seeds hit a == b == 3.
+        return (
+            "B adds 1 when a == b.\n```python\nimport random, sys\n"
+            "random.seed(int(sys.argv[1]))\nx = random.randint(0, 4)\nprint(x, x)\n```"
+        )
+
+    s = Session(ctx=ctx, wrong=wrong, llm=FakeLLM(llm))
+    DiffGen(rounds=1, seeds=40).run(s)
+    assert s.found is not None and s.found_test == "3 3\n" and s.found_by == "diff-gen"
+    assert "PROGRAM A (correct, slow" in prompts_seen[0] and "print(a + b)" in prompts_seen[0]

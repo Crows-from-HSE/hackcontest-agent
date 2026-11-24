@@ -121,3 +121,71 @@ class Naive:
         test = self.ask(s)
         if test and test.strip():
             s.submit_unverified(test, self.name)
+
+
+class DiffGen:
+    """The model sees the wrong solution next to a verified correct-but-slow one (the brute
+    force from the task analysis) and writes a generator of small inputs where they are likely
+    to differ; the generator is stress-tested against the oracle over many seeds.
+
+    Two fixes over `direct`, both from the LLM-strategy analysis: comparing two programs is
+    easier than finding a bug blind, and a family of inputs turns an approximately right
+    hypothesis into a hack where a single hand-made test misses.
+    """
+
+    name = "diff-gen"
+
+    def __init__(self, rounds: int = 2, seeds: int = 60):
+        self.rounds = rounds
+        self.seeds = seeds
+
+    def run(self, s: Session) -> None:
+        from hacker.runner import Solution
+
+        brutes = s.ctx.brutes
+        reference = (
+            brutes[0].source.read_text(encoding="utf-8", errors="replace")[:MAX_CODE_CHARS]
+            if brutes
+            else "(not available: reason about the statement instead)"
+        )
+        prompt = prompts.DIFF_GEN.format(
+            statement=s.ctx.task.statement,
+            spec=s.ctx.spec_text,
+            reference=reference,
+            lang=s.lang,
+            code=_code(s),
+        )
+        messages = [{"role": "user", "content": prompt}]
+        for r in range(self.rounds):
+            if not s.can_call_llm():
+                return
+            answer = s.chat(messages, tag=self.name, sample=r)
+            program = extract_code(answer, "python")
+            produced = invalid = errors = 0
+            example = ""
+            if program:
+                gen = Solution.from_code(program, ".py", name="diffgen.py")
+                for seed in range(1, self.seeds + 1):
+                    out = gen.run("", 10.0, args=[str(seed)])
+                    if not out.ok or not out.stdout.strip():
+                        errors += 1
+                        if errors >= 5 and produced == 0:
+                            break
+                        continue
+                    produced += 1
+                    res = s.check(out.stdout, self.name)
+                    if s.found is not None or s.out_of_budget():
+                        return
+                    if res is not None and res.valid is False:
+                        invalid += 1
+                    elif res is not None and not example:
+                        example = f"; e.g. on\n{out.stdout[:300]}\nboth printed {res.reason!r}"
+            messages += [
+                {"role": "assistant", "content": answer},
+                {
+                    "role": "user",
+                    "content": prompts.DIFF_GEN_RETRY.format(
+                        produced=produced, invalid=invalid, errors=errors, example=example
+                    ),
+                },
+            ]
