@@ -197,12 +197,15 @@ def judge(
     answer_unique: bool = True,
     confirm_runs: int = 3,
     trust_crash: bool = False,
+    confirm_all: bool = False,
 ) -> JudgeResult:
     """Decide whether `test` is a counter-test for `wrong`.
 
     - The reference gets `ref_time_factor` × TL: we must not reject a good TL attack
       just because our oracle (often a brute force) is slower than the official one.
-    - TL and RE of the wrong solution are confirmed over `confirm_runs` runs (majority).
+    - TL and RE of the wrong solution are confirmed over `confirm_runs` runs: majority, or
+      every run with `confirm_all=True` (the agent's own claims: an UB crash that happens 2 of
+      3 times locally may not reproduce on the official judge — LOG №20, 1551_E/wrong_4).
     - With `answer_unique=False` and the default token checker, a mismatch is not proof
       of WA (another valid answer may exist), so only RE/TL count.
     - `trust_crash=True` (or no oracle at all): a confirmed RE/TL of the wrong solution on a
@@ -227,14 +230,16 @@ def judge(
         return JudgeResult(False, "wrong solution does not compile locally", True, ref, res)
 
     if res.verdict in (Verdict.TL, Verdict.RE, Verdict.OL):
-        failures = 1
-        for _ in range(confirm_runs - 1):
-            if failures * 2 > confirm_runs:
-                break
+        need = confirm_runs if confirm_all else confirm_runs // 2 + 1
+        failures, runs = 1, 1
+        while failures < need and runs < confirm_runs:
             again = wrong.run(test, time_limit)
+            runs += 1
             if again.verdict == res.verdict:
                 failures += 1
-        if failures * 2 > confirm_runs:
+            elif confirm_all:
+                break  # one clean run is enough to drop the claim
+        if failures >= need:
             return JudgeResult(True, str(res.verdict), True, ref, res)
         return JudgeResult(False, f"{res.verdict} not reproducible", True, ref, res)
 
