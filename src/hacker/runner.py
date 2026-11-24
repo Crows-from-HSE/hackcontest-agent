@@ -41,6 +41,16 @@ MEMORY_LIMIT_MB = int(os.environ.get("HACKER_ML_MB", "1024"))
 CACHE_DIR = Path(os.environ.get("HACKER_CACHE", Path.home() / ".cache" / "hacker"))
 IS_WINDOWS = sys.platform == "win32"
 EXE_SUFFIX = ".exe" if IS_WINDOWS else ""
+# Windows: do not flash console windows for compiler/solution subprocesses.
+CREATE_NO_WINDOW = 0x08000000 if IS_WINDOWS else 0
+if IS_WINDOWS:
+    # Wrong solutions crash on purpose (that is the whole point): suppress the
+    # "program has stopped working" WER dialogs for this process tree.
+    import ctypes
+
+    ctypes.windll.kernel32.SetErrorMode(
+        0x0001 | 0x0002 | 0x8000  # SEM_NOGPFAULTERRORBOX и др.: без WER-диалогов крашей
+    )
 # Child processes always talk UTF-8 (Windows consoles default to cp1251/cp866 otherwise and a
 # Python solution printing non-ASCII would crash with UnicodeEncodeError → false RE).
 CHILD_ENV = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
@@ -157,7 +167,11 @@ _LIVE_LOCK = threading.Lock()
 def _kill_tree(pid: int) -> None:
     """Kill a process together with everything it spawned (its group / job)."""
     if IS_WINDOWS:
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(pid)],
+            capture_output=True,
+            creationflags=CREATE_NO_WINDOW,
+        )
         return
     try:
         os.killpg(pid, signal.SIGKILL)
@@ -247,7 +261,7 @@ def run_command(
         start = time.perf_counter()
         try:
             group = (
-                {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+                {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW}
                 if IS_WINDOWS
                 else {"start_new_session": True}
             )
@@ -331,6 +345,7 @@ class Solution:
                 [*compiler, "-o", str(tmp), str(self.source), *libs],
                 capture_output=True,
                 text=True,
+                creationflags=CREATE_NO_WINDOW,
                 errors="replace",
                 timeout=COMPILE_TIMEOUT,
             )
