@@ -42,6 +42,7 @@ def solve_all(
         log(f"resume: {len(tasks) - len(todo)} tasks already solved, {len(todo)} left")
     started = time.perf_counter()
     skipped: list[str] = []
+    failed: list[str] = []
     lock = threading.Lock()
 
     def run(task: Task) -> None:
@@ -49,7 +50,13 @@ def solve_all(
             with lock:
                 skipped.append(task.name)
             return
-        results = [r.as_dict() for r in agent.solve(task, out_dir=out)]
+        try:
+            results = [r.as_dict() for r in agent.solve(task, out_dir=out)]
+        except Exception as e:  # noqa: BLE001 — one broken task must not stop the others
+            with lock:
+                failed.append(task.name)
+            log(f"{task.name}: FAILED — {e!r}"[:300])
+            return
         counts = Counter(_status(r) for r in results)
         log(
             f"{task.name}: verified {counts['verified']}, guesses {counts['guess']}, "
@@ -63,6 +70,8 @@ def solve_all(
     summary = collect(out, [t.name for t in tasks])
     if skipped:
         summary["skipped_tasks"] = sorted(skipped)
+    if failed:
+        summary["failed_tasks"] = sorted(failed)
     (out / "summary.json").write_text(
         json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8"
     )
@@ -148,4 +157,8 @@ def format_summary(summary: dict) -> str:
             lines.append(f"  notes {task}: " + "; ".join(n[:120] for n in task_notes[:4]))
     if summary.get("skipped_tasks"):
         lines.append("\nSkipped (deadline): " + ", ".join(summary["skipped_tasks"]))
+    if summary.get("failed_tasks"):
+        lines.append(
+            "\nFAILED (rerun with --only after a fix): " + ", ".join(summary["failed_tasks"])
+        )
     return "\n".join(lines)
