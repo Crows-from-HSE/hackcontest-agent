@@ -1,9 +1,12 @@
 """Command-line entry point.
 
-hacker check TEST --reference REF --wrong WRONG [--validator V]   judge one ready test
-hacker solve TASK_DIR [--out answers]                             hack all wrong_* of a task
-hacker eval TASKS_ROOT --name NAME [--strategies a,b] [--limit N] offline metric
-hacker fetch-cc --split valid --out data/cc                       build CodeContests set
+hacker solve TASKS [--out answers] [--task-parallel N] [--resume]  contest: tests for every pair
+hacker import SRC --out contest                                    organizers' files → task folders
+hacker eval TASKS_ROOT --name NAME [--strategies a,b] [--limit N]  offline metric
+hacker report RUN [RUN ...]                                        compare eval runs
+hacker progress [--watch S] [--active]                             progress of eval runs
+hacker check TEST --reference REF --wrong WRONG [--validator V]    judge one ready test
+hacker fetch-cc --split valid --out data/cc                        build CodeContests set
 """
 
 from __future__ import annotations
@@ -48,13 +51,23 @@ def _agent(args: argparse.Namespace):
 
 
 def _cmd_solve(args: argparse.Namespace) -> None:
+    from hacker.contest import format_summary, solve_all
     from hacker.task import load_tasks
 
+    tasks = load_tasks(args.task)
+    if args.only:
+        tasks = [t for t in tasks if t.name in set(args.only.split(","))]
     agent = _agent(args)
-    for task in load_tasks(args.task):
-        results = agent.solve(task, out_dir=Path(args.out))
-        hacked = sum(r.found for r in results)
-        print(f"{task.name}: {hacked}/{len(results)} hacked → {args.out}/{task.name}/")
+    summary = solve_all(
+        agent,
+        tasks,
+        Path(args.out),
+        task_parallel=args.task_parallel,
+        resume=args.resume,
+        deadline=args.deadline * 60 if args.deadline else None,
+    )
+    print("\n" + format_summary(summary))
+    print(f"\nsummary: {Path(args.out) / 'summary.json'}")
     print(json.dumps(agent.llm.stats.as_dict()))
 
 
@@ -169,6 +182,16 @@ def main(argv: list[str] | None = None) -> None:
     solve = sub.add_parser("solve", help="find counter-tests for every wrong solution of a task")
     solve.add_argument("task", type=Path, help="task folder or folder of tasks")
     solve.add_argument("--out", default="answers")
+    solve.add_argument("--only", help="comma-separated task names")
+    solve.add_argument("--task-parallel", type=int, default=1, help="tasks solved at once")
+    solve.add_argument(
+        "--resume",
+        action="store_true",
+        help="skip tasks that already have <out>/<task>/report.json (after a crash or reboot)",
+    )
+    solve.add_argument(
+        "--deadline", type=float, default=0, help="minutes: do not start tasks after this"
+    )
     _agent_args(solve)
     solve.set_defaults(func=_cmd_solve)
 

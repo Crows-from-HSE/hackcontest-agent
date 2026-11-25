@@ -1,0 +1,67 @@
+"""`hacker solve` on contest day: parallel, resumable, honest summary."""
+
+import json
+import shutil
+from pathlib import Path
+
+from test_agent import EXAMPLE, fake
+
+from hacker.agent import Agent
+from hacker.contest import collect, format_summary, solve_all
+from hacker.llm import FakeLLM
+from hacker.task import load_tasks
+
+
+def _two_tasks(tmp_path: Path) -> Path:
+    root = tmp_path / "contest"
+    for name in ("a", "b"):
+        shutil.copytree(EXAMPLE, root / name)
+    return root
+
+
+def test_solve_all_summary_and_resume(tmp_path):
+    tasks = load_tasks(_two_tasks(tmp_path))
+    out = tmp_path / "answers"
+    agent = Agent(FakeLLM(fake), strategies=["samples", "stress"], workdir=tmp_path / "w")
+    lines = []
+    summary = solve_all(agent, tasks, out, task_parallel=2, log=lines.append)
+    assert summary["pairs"] == 2 and summary["verified"] == 2 and summary["empty"] == 0
+    assert (out / "a" / "wrong_overflow.txt").exists()
+    assert json.loads((out / "summary.json").read_text(encoding="utf-8"))["verified"] == 2
+    assert any(line.startswith("a: verified 1, guesses 0, empty 0 of 1") for line in lines)
+
+    calls = agent.llm.stats.calls
+    again = solve_all(agent, tasks, out, resume=True, log=lines.append)
+    assert agent.llm.stats.calls == calls  # nothing recomputed
+    assert again["verified"] == 2 and "resume: 2 tasks already solved, 0 left" in lines
+
+
+def test_summary_explains_pairs_without_a_verified_test(tmp_path):
+    out = tmp_path / "answers"
+    (out / "t").mkdir(parents=True)
+    attempts = [{"origin": "stress", "result": "wrong solution passed"}] * 3 + [
+        {"origin": "mutate", "result": "invalid input: constraints violated"}
+    ]
+    report = {
+        "context": {"notes": ["validator accepts samples but is lenient on garbage input"]},
+        "results": [
+            {"wrong": "w1.cpp", "found": True, "verified": True, "strategy": "stress:tiny"},
+            {"wrong": "w2.cpp", "found": True, "verified": False, "strategy": "fallback:naive"},
+            {"wrong": "w3.cpp", "found": False, "verified": False, "attempts": attempts},
+            {"wrong": "w4.kt", "found": False, "verdict": "unsupported language"},
+        ],
+    }
+    (out / "t" / "report.json").write_text(json.dumps(report), encoding="utf-8")
+    summary = collect(out, ["t", "not-solved-yet"])
+    assert (summary["verified"], summary["guess"], summary["empty"]) == (1, 1, 2)
+    text = format_summary(summary)
+    assert "TOTAL" in text and "t/w3.cpp: empty — wrong solution passed ×3 of 4" in text
+    assert "t/w4.kt: empty — unsupported language" in text and "t/w1.cpp" not in text
+    assert "lenient on garbage" in text
+
+
+def test_deadline_skips_tasks_not_started(tmp_path):
+    tasks = load_tasks(_two_tasks(tmp_path))
+    agent = Agent(FakeLLM(fake), strategies=["samples"], workdir=tmp_path / "w")
+    summary = solve_all(agent, tasks, tmp_path / "out", deadline=-1, log=lambda _m: None)
+    assert summary["pairs"] == 0 and summary["skipped_tasks"] == ["a", "b"]
