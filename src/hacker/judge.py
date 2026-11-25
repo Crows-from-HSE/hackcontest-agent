@@ -198,6 +198,7 @@ def judge(
     confirm_runs: int = 3,
     trust_crash: bool = False,
     confirm_all: bool = False,
+    tl_margin: float = 1.0,
 ) -> JudgeResult:
     """Decide whether `test` is a counter-test for `wrong`.
 
@@ -206,6 +207,9 @@ def judge(
     - TL and RE of the wrong solution are confirmed over `confirm_runs` runs: majority, or
       every run with `confirm_all=True` (the agent's own claims: an UB crash that happens 2 of
       3 times locally may not reproduce on the official judge — LOG №20, 1551_E/wrong_4).
+    - `tl_margin` > 1: a TL is confirmed with `tl_margin` × TL, so a solution just over the
+      limit (machine load, a slower laptop) is not claimed: on a faster official judge it would
+      pass. 2 of the 7 TL hacks found in our runs finished within 1.5 × TL on an idle machine.
     - With `answer_unique=False` and the default token checker, a mismatch is not proof
       of WA (another valid answer may exist), so only RE/TL count.
     - `trust_crash=True` (or no oracle at all): a confirmed RE/TL of the wrong solution on a
@@ -229,11 +233,14 @@ def judge(
     if res.verdict == Verdict.CE:
         return JudgeResult(False, "wrong solution does not compile locally", True, ref, res)
 
+    borderline: str | None = None
     if res.verdict in (Verdict.TL, Verdict.RE, Verdict.OL):
         need = confirm_runs if confirm_all else confirm_runs // 2 + 1
+        limit = time_limit * tl_margin if res.verdict == Verdict.TL else time_limit
         failures, runs = 1, 1
+        again: RunResult | None = None
         while failures < need and runs < confirm_runs:
-            again = wrong.run(test, time_limit)
+            again = wrong.run(test, limit)
             runs += 1
             if again.verdict == res.verdict:
                 failures += 1
@@ -241,15 +248,23 @@ def judge(
                 break  # one clean run is enough to drop the claim
         if failures >= need:
             return JudgeResult(True, str(res.verdict), True, ref, res)
-        return JudgeResult(False, f"{res.verdict} not reproducible", True, ref, res)
+        if not (res.verdict == Verdict.TL and tl_margin > 1 and again is not None and again.ok):
+            return JudgeResult(False, f"{res.verdict} not reproducible", True, ref, res)
+        # Finished within the margin: no TL claim, but its answer may still be wrong (WA on a
+        # fast judge, TL on a slow one — either way a hack). Without a WA it stays a suspect.
+        borderline = f"TL not robust: finished in {again.time:.2f}s, TL {time_limit:g}s"
+        res = again
 
     if reference is None:
-        return JudgeResult(False, "no oracle: WA cannot be proven", True, None, res)
+        reason = borderline or "no oracle: WA cannot be proven"
+        return JudgeResult(False, reason, True, None, res)
     if ref is None:
         ref = reference.run(test, time_limit * ref_time_factor)
         if ref.verdict != Verdict.OK:
             failed = _ref_failed(ref)
             failed.wrong = res
+            if borderline:
+                failed.reason = f"{borderline}; {failed.reason}"
             return failed
 
     try:
@@ -257,7 +272,7 @@ def judge(
     except Exception as e:
         return JudgeResult(False, f"checker crashed: {e}", True, ref, res)
     if same:
-        return JudgeResult(False, "wrong solution passed", True, ref, res)
+        return JudgeResult(False, borderline or "wrong solution passed", True, ref, res)
     if not answer_unique and checker is tokens_equal:
         return JudgeResult(False, "WA unverifiable: answer is not unique", True, ref, res)
     return JudgeResult(True, "WA", True, ref, res)

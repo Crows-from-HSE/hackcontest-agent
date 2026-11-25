@@ -99,6 +99,10 @@ class Session:
     def can_call_llm(self) -> bool:
         return not self.out_of_budget() and self.llm_calls < self.budget.llm_calls
 
+    # A TL claim is confirmed with this × TL (judge(tl_margin=...)): the official judge may be
+    # faster than a loaded laptop. The offline grader keeps × 1, like the official judge.
+    TL_MARGIN = 1.5
+
     # How far one LLM call may run past the pair budget. Without a bound a single call on a
     # congested endpoint took up to ~24 min (180 s timeout × client retry × 4 tries) and the
     # 429 back-off up to ~9 min; the contest model is shared by every team.
@@ -155,6 +159,7 @@ class Session:
             answer_unique=ctx.answer_unique,
             trust_crash=trust_crash and not ctx.oracle_is_reference,
             confirm_all=True,
+            tl_margin=self.TL_MARGIN,
         )
         if (
             self.peer_fallback
@@ -174,6 +179,7 @@ class Session:
                 checker=ctx.checker,
                 answer_unique=ctx.answer_unique,
                 confirm_all=True,
+                tl_margin=self.TL_MARGIN,
             )
         if res.is_counter_test and res.ref is None:
             self._sanity_check_crash(test, res, oracle if not big else None)
@@ -207,6 +213,7 @@ class Session:
     # Reason prefix → priority (lower = more suspicious). Order chosen by how directly the
     # solution itself misbehaved; measured in experiments/LOG.md (fallback runs).
     SUSPECT_PRIORITY = (
+        ("TL not robust", 0),
         ("TL not reproducible", 0),
         ("RE not reproducible", 0),
         ("OL not reproducible", 0),
