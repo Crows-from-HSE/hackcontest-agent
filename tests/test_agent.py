@@ -846,3 +846,32 @@ def test_llm_reserve_keeps_time_for_llm_strategies(tmp_path, monkeypatch):
     assert len(_Probe.started) == 1 and 0.4 < _Probe.started[0] < 0.9
     # No LLM strategy ahead (the "free" preset) or an LLM strategy itself: no limit.
     assert agent._soft_limit(["busy"]) is None and agent._soft_limit(["probe", "busy"]) is None
+
+
+def test_unsupported_language_is_reported_not_dropped(tmp_path):
+    import shutil as sh
+
+    task_dir = tmp_path / "t"
+    sh.copytree(EXAMPLE, task_dir)
+    (task_dir / "wrong_kotlin.kt").write_text("fun main() { println(1) }\n", encoding="utf-8")
+    task = Task.load(task_dir)
+    assert [p.name for p in task.unsupported] == ["wrong_kotlin.kt"]
+    agent = Agent(FakeLLM(fake), strategies=["samples"], workdir=tmp_path / "w", fallback=False)
+    results = agent.solve(task)
+    assert [r.wrong for r in results] == ["wrong_overflow.cpp", "wrong_kotlin.kt"]
+    assert not results[1].found and results[1].verdict == "unsupported language"
+
+
+def test_uncompilable_wrong_solution_skips_the_search(tmp_path):
+    from hacker.analysis import TaskContext
+
+    task_dir = tmp_path / "t"
+    task_dir.mkdir()
+    (task_dir / "statement.md").write_text(Task.load(EXAMPLE).statement, encoding="utf-8")
+    (task_dir / "wrong_1.cpp").write_text("this is not c++\n", encoding="utf-8")
+    task = Task.load(task_dir)
+    ctx = TaskContext(task=task, workdir=tmp_path, samples=[("2 3\n", "5\n")])
+    agent = Agent(FakeLLM(fake), strategies=["samples"], workdir=tmp_path, fallback=False)
+    res = agent.hack(ctx, task.wrongs[0])
+    assert not res.found and res.candidates == 0
+    assert any("does not compile locally" in n for n in ctx.notes)

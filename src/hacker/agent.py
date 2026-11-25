@@ -86,6 +86,14 @@ class Agent:
         )
         start = time.perf_counter()
         order = list(self.order)
+        if not wrong.build():
+            # Every candidate would end as "does not compile locally": do not spend the budget.
+            # The fallback still guesses from the source code.
+            why = " ".join((wrong.compile_error or "").split())[:300]
+            note = f"{wrong_path.name}: does not compile locally, search skipped: {why}"
+            ctx.notes.append(note)
+            log(f"[{ctx.task.name}] WARNING {note}")
+            order = []
         i = 0
         while i < len(order):
             name = order[i]
@@ -165,6 +173,13 @@ class Agent:
         ctx = self.prepare(task)
         with ThreadPoolExecutor(max(1, self.parallel)) as pool:
             results = list(pool.map(lambda w: self.hack(ctx, w), task.wrongs))
+        for path in task.unsupported:
+            log(f"[{task.name}] WARNING {path.name}: language not supported, pair skipped")
+            results.append(
+                HackResult(
+                    task.name, path.name, False, None, None, "unsupported language", 0, 0, 0.0
+                )
+            )
         if out_dir is not None:
             d = out_dir / task.name
             d.mkdir(parents=True, exist_ok=True)

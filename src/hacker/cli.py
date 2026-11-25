@@ -88,6 +88,8 @@ def _cmd_import(args: argparse.Namespace) -> None:
         t = Task.load(d)
         tl = t.meta.get("time_limit", "? (default 2 s, check meta.json)")
         print(f"{d}: {len(t.wrongs)} solutions, time limit {tl}")
+        for p in t.unsupported:
+            print(f"  WARNING: {p.name}: language not supported, this pair cannot be hacked")
 
 
 def _cmd_report(args: argparse.Namespace) -> None:
