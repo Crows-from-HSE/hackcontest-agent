@@ -113,10 +113,10 @@ class Naive:
     uses_llm = True
 
     @staticmethod
-    def ask(s: Session) -> str | None:
+    def ask(s: Session, deadline: float | None = None) -> str | None:
         """One plain request for a failing test (same prompt as the baseline: cache-shared)."""
         prompt = prompts.NAIVE.format(statement=s.ctx.task.statement, lang=s.lang, code=_code(s))
-        answer = s.chat([{"role": "user", "content": prompt}], tag="naive")
+        answer = s.chat([{"role": "user", "content": prompt}], tag="naive", deadline=deadline)
         return extract_code(answer, "text")
 
     def run(self, s: Session) -> None:

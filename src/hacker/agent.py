@@ -39,6 +39,9 @@ class HackResult:
 
 
 class Agent:
+    # The fallback runs after the pair budget is spent: it gets its own time for one request.
+    FALLBACK_SECONDS = 120.0
+
     def __init__(
         self,
         llm: LLM,
@@ -152,7 +155,7 @@ class Agent:
             session.submit_unverified(suspect[0], "fallback:suspect")
             return
         try:
-            test = Naive.ask(session)
+            test = Naive.ask(session, deadline=time.perf_counter() + self.FALLBACK_SECONDS)
         except Exception:  # noqa: BLE001 — LLM outage / offline cache miss
             return
         if not test or not test.strip():
