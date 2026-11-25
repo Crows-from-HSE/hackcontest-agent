@@ -5,7 +5,8 @@
 <path> is a folder of problem folders, a single problem folder, or a single file.
 In a problem folder:
 - the statement: statement.* / problem.* / the only .md|.txt|.html|.htm|.pdf|.json file;
-- wrong solutions: every *.cpp|*.cc|*.cxx|*.c|*.py → wrong_<original name>.<ext>.
+- wrong solutions: every *.cpp|*.cc|*.cxx|*.c|*.py|*.java → wrong_<original name>.<ext>;
+  code in other languages (*.kt, *.go, ...) is copied too and reported as unsupported.
 A .json file may hold everything: {"statement": "...", "time_limit": 2,
 "solutions": [{"name": "a.cpp", "code": "..."}, ...]}.
 """
@@ -20,10 +21,11 @@ import subprocess
 from html.parser import HTMLParser
 from pathlib import Path
 
-from hacker.runner import LANGS
+from hacker.runner import LANGS, OTHER_CODE_SUFFIXES
 
 STATEMENT_SUFFIXES = (".md", ".txt", ".html", ".htm", ".pdf", ".json")
 SOLUTION_SUFFIXES = tuple(LANGS)
+CODE_SUFFIXES = SOLUTION_SUFFIXES + OTHER_CODE_SUFFIXES
 
 
 # --- statement text ------------------------------------------------------------------
@@ -160,10 +162,10 @@ def import_problem(src: Path, out_root: Path, name: str | None = None) -> Path:
             fname = sol.get("name") or f"solution{i}{sol.get('ext', '.cpp')}"
             solutions.append((fname, sol["code"]))
     for f in files:
-        if f.suffix.lower() in SOLUTION_SUFFIXES:
+        if f.suffix.lower() in CODE_SUFFIXES:
             solutions.append((f.name, f.read_text(encoding="utf-8", errors="replace")))
     if not solutions:
-        raise ValueError(f"{src}: no solutions (*.cpp, *.c, *.py) found")
+        raise ValueError(f"{src}: no solutions (*.cpp, *.c, *.py, *.java) found")
 
     task_dir = out_root / _safe(name or (src.name if src.is_dir() else src.stem))
     task_dir.mkdir(parents=True, exist_ok=True)

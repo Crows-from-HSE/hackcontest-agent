@@ -99,11 +99,21 @@ class Session:
     def can_call_llm(self) -> bool:
         return not self.out_of_budget() and self.llm_calls < self.budget.llm_calls
 
-    def chat(self, messages, tag: str, sample: int = 0) -> str:
+    # How far one LLM call may run past the pair budget. Without a bound a single call on a
+    # congested endpoint took up to ~24 min (180 s timeout × client retry × 4 tries) and the
+    # 429 back-off up to ~9 min; the contest model is shared by every team.
+    LLM_GRACE = 60.0
+
+    def chat(self, messages, tag: str, sample: int = 0, deadline: float | None = None) -> str:
+        """LLM call bounded by the pair budget (+ LLM_GRACE) unless `deadline` is given."""
         from hacker import prompts
 
         self.llm_calls += 1
-        return self.llm.chat(messages, system=prompts.SYSTEM, tag=tag, sample=sample)
+        if deadline is None:
+            deadline = self.started + self.budget.seconds + self.LLM_GRACE
+        return self.llm.chat(
+            messages, system=prompts.SYSTEM, tag=tag, sample=sample, deadline=deadline
+        )
 
     def check(
         self, test: str | None, origin: str, trust_crash: bool | None = None
