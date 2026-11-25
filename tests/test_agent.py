@@ -897,3 +897,15 @@ def test_pair_llm_calls_stop_at_the_budget_but_fallback_still_asks(tmp_path):
     agent = Agent(llm, strategies=["samples"], workdir=tmp_path)
     agent._fallback(s)  # runs after the budget by design: has its own deadline
     assert s.found_test == "2147483647 1\n" and s.found_by == "fallback:naive"
+
+
+def test_eval_claims_on_a_task_without_reference_are_not_false(tmp_path):
+    import shutil as sh
+
+    task_dir = tmp_path / "t"
+    sh.copytree(EXAMPLE, task_dir)
+    (task_dir / "ref.py").unlink()  # like the organizers' sample: nothing to grade with
+    agent = Agent(FakeLLM(fake), strategies=["samples", "stress"], workdir=tmp_path / "w")
+    s = evaluate(agent, [Task.load(task_dir)], "e", tmp_path / "runs")
+    assert s["claimed"] == 1 and s["ungradable"] == 1
+    assert s["false_claims"] == 0 and s["false_verified"] == 0 and s["hacked"] == 0

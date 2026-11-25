@@ -47,11 +47,11 @@ def log(msg: str) -> None:
 
 _IN_HDR = (
     r"(?:sample[ \t]*)?input(?:[ \t]*\d+)?|входные[ \t]+данные|ввод"
-    r"|пример[ \t]+входных[ \t]+данных"
+    r"|пример[ \t]+входных[ \t]+данных|стандартный[ \t]+ввод|standard[ \t]+input|stdin"
 )
 _OUT_HDR = (
     r"(?:sample[ \t]*)?output(?:[ \t]*\d+)?|выходные[ \t]+данные|вывод"
-    r"|пример[ \t]+выходных[ \t]+данных"
+    r"|пример[ \t]+выходных[ \t]+данных|стандартный[ \t]+вывод|standard[ \t]+output|stdout"
 )
 _STOP_HDR = r"note|notes|explanation|примечани[ея]|пояснени[ея]|замечани[ея]"
 _HDR_LINE = re.compile(
@@ -67,25 +67,72 @@ def _clean_block(text: str) -> str:
 
 
 def parse_samples(statement: str) -> list[tuple[str, str]]:
-    """Find (input, output) examples by Input/Output headers (English and Russian).
+    """Find (input, output) examples (English and Russian statements).
 
-    Only headers that sit on their own line count, so 'The input consists of...' in the
-    legend is not mistaken for a sample.
+    1. Input/Output headers, each on its own line (Codeforces). Only whole-line headers
+       count, so 'The input consists of...' in the legend is not mistaken for a sample.
+    2. A table header with both words on one line ("Ввод | Вывод", Yandex Contest) followed
+       by code blocks: input, output, input, output...
+    3. "Example 1" / "Пример 1" sections without titles: the first two code blocks.
+    Later layouts are tried only when the earlier ones find nothing, so statements that
+    parsed before parse exactly the same.
     """
     ex = _EXAMPLES_HDR.search(statement)
     if ex is not None:
         found = parse_samples_from(statement[ex.end() :])
         if found:
             return found
-    return parse_samples_from(statement)
+    return (
+        parse_samples_from(statement)
+        or _samples_from_tables(statement)
+        or _samples_from_example_sections(statement)
+    )
 
 
 _EXAMPLES_HDR = re.compile(
     r"^[ \t]*(?:#+[ \t]*)?\**[ \t]*"
-    r"(?:examples?|samples?|sample[ \t]+tests?|примеры?|пример[ \t]*\d*)"
+    r"(?:(?:examples?|samples?|sample[ \t]+tests?)(?:[ \t]*\d+)?|примеры?|пример[ \t]*\d*)"
     r"[ \t]*:?[ \t]*\**[ \t]*$",
     re.I | re.M,
 )
+_TABLE_HDR = re.compile(
+    rf"^[ \t|*#]*(?:{_IN_HDR})[ \t|*]+(?:{_OUT_HDR})[ \t|*]*$",
+    re.I | re.M,
+)
+_FENCE = re.compile(r"```[\w+-]*[ \t]*\n(.*?)```", re.S)
+
+
+def _pair_blocks(blocks: list[str]) -> list[tuple[str, str]]:
+    samples = []
+    for i in range(0, len(blocks) - 1, 2):
+        inp, out = _clean_block(blocks[i]), _clean_block(blocks[i + 1])
+        if inp and out and _looks_like_data(inp):
+            samples.append((inp, _trim_output(out)))
+    return samples
+
+
+def _samples_from_tables(statement: str) -> list[tuple[str, str]]:
+    """'Ввод <tab> Вывод' header row, then the cells' code blocks in reading order."""
+    samples = []
+    for m in _TABLE_HDR.finditer(statement):
+        rest, pos, blocks = statement[m.end() :], 0, []
+        for b in _FENCE.finditer(rest):
+            if rest[pos : b.start()].strip(" \t\n|"):
+                break  # prose between blocks: the table is over
+            blocks.append(b.group(1))
+            pos = b.end()
+        samples += _pair_blocks(blocks)
+    return samples
+
+
+def _samples_from_example_sections(statement: str) -> list[tuple[str, str]]:
+    """'Example 1' + two untitled code blocks (input, output), section by section."""
+    heads = list(_EXAMPLES_HDR.finditer(statement))
+    samples = []
+    for k, h in enumerate(heads):
+        end = heads[k + 1].start() if k + 1 < len(heads) else len(statement)
+        samples += _pair_blocks(_FENCE.findall(statement[h.end() : end]))
+    return samples
 
 
 def parse_samples_from(statement: str) -> list[tuple[str, str]]:

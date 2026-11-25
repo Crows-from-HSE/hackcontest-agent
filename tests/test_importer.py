@@ -60,3 +60,45 @@ def test_import_folder_of_problems(tmp_path):
     assert len(a_task.wrongs) == 2 and a_task.time_limit == 1.0
     assert set(a_task.meta["source_files"].values()) == {"sol1.cpp", "Решение 2.py"}
     assert b_task.time_limit == 3.0 and b_task.wrongs[0].read_text(encoding="utf-8") == "print(2)\n"
+
+
+YANDEX_HTML = """<html><body><h1>A. Сумма</h1>
+<table><tr><td>Ограничение времени</td><td>1 секунда</td></tr></table>
+<p>Даны два числа. Выведите их сумму.</p>
+<h2>Пример 1</h2>
+<table class="sample-tests"><thead><tr><th>Ввод</th><th>Вывод</th></tr></thead>
+<tbody><tr><td><pre>2 3
+</pre></td><td><pre>5
+</pre></td></tr></tbody></table>
+<h2>Пример 2</h2>
+<table class="sample-tests"><thead><tr><th>Ввод</th><th>Вывод</th></tr></thead>
+<tbody><tr><td><pre>10 -4</pre></td><td><pre>6</pre></td></tr></tbody></table>
+</body></html>"""
+
+
+def test_html_sample_table_with_input_output_columns():
+    # Yandex Contest style: one header row "Ввод | Вывод", the cells hold <pre> blocks.
+    from hacker.analysis import parse_samples
+
+    text = html_to_text(YANDEX_HTML)
+    assert parse_samples(text) == [("2 3\n", "5\n"), ("10 -4\n", "6\n")]
+    assert parse_time_limit(text) == 1.0
+
+
+def test_untitled_example_blocks_and_standard_io_headers():
+    from hacker.analysis import parse_samples
+
+    plain = "<p>Print a+b.</p><h3>Example 1</h3><pre>2 3</pre><pre>5</pre>"
+    plain += "<h3>Example 2</h3><pre>1 1</pre><pre>2</pre>"
+    assert parse_samples(html_to_text(plain)) == [("2 3\n", "5\n"), ("1 1\n", "2\n")]
+    std = '<div class="title">Стандартный ввод</div><pre>2 3</pre>'
+    std += '<div class="title">Стандартный вывод</div><pre>5</pre>'
+    assert parse_samples(html_to_text(std)) == [("2 3\n", "5\n")]
+    md = "Legend.\n\n### Пример 1\n\n```\n7 8\n```\n\n```\n15\n```\n"
+    assert parse_samples(md) == [("7 8\n", "15\n")]
+
+
+def test_more_time_limit_wordings():
+    assert parse_time_limit("Лимит времени: 2 с") == 2.0
+    assert parse_time_limit("TL: 500 ms") == 0.5
+    assert parse_time_limit("Ограничение по времени — 1500 миллисекунд") == 1.5

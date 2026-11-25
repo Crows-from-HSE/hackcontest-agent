@@ -23,10 +23,12 @@ from hacker.judge import judge, program_validator
 from hacker.runner import Solution
 from hacker.task import Task
 
+NO_REFERENCE = "no reference to grade with"
+
 
 def grade(task: Task, wrong: Path, test: str) -> tuple[bool, str]:
     if task.reference is None:
-        return False, "no reference to grade with"
+        return False, NO_REFERENCE
     validator = program_validator(Solution(task.validator)) if task.validator else (lambda _: True)
     res = judge(
         test,
@@ -129,6 +131,9 @@ def _summary(
     total = len(rows)
     hacked = sum(r["graded"] for r in rows)
     claimed = sum(r["found"] for r in rows)
+    # A task without a reference (e.g. an organizers' sample) cannot be graded: its claims are
+    # neither hacks nor false ones (rehearsal, LOG №33).
+    ungradable = [r for r in rows if r["found"] and r.get("grade_reason") == NO_REFERENCE]
     by_strategy = Counter(r["strategy"] for r in rows if r["graded"])
     by_label = Counter()
     by_label_hit = Counter()
@@ -148,14 +153,16 @@ def _summary(
         "hacked": hacked,
         "hack_rate": round(hacked / total, 3) if total else 0.0,
         "claimed": claimed,
-        "false_claims": claimed - hacked,
+        "ungradable": len(ungradable),
+        "false_claims": claimed - hacked - len(ungradable),
         # Verified = proven locally before submitting; fallback = best guess for the rest.
         "verified_hacked": sum(r["graded"] and r.get("verified", True) for r in rows),
         "fallback_submitted": sum(r["found"] and not r.get("verified", True) for r in rows),
         "fallback_hacked": sum(r["graded"] and not r.get("verified", True) for r in rows),
         "false_verified": sum(
             r["found"] and r.get("verified", True) and not r["graded"] for r in rows
-        ),
+        )
+        - sum(r.get("verified", True) for r in ungradable),
         "by_strategy": dict(by_strategy),
         "by_expected_verdict": {k: f"{by_label_hit[k]}/{n}" for k, n in by_label.items()},
         # Logical requests, cache hits included: the cost the run would have without a cache.

@@ -36,6 +36,7 @@ class _HTMLToText(HTMLParser):
     own lines, <pre> as fenced blocks, sample titles ("Input", "Входные данные") alone."""
 
     BLOCK = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section"}
+    CELL = {"td", "th"}  # a tab between table cells: "Ввод<tab>Вывод", not "ВводВывод"
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -51,6 +52,8 @@ class _HTMLToText(HTMLParser):
             self.out.append("\n\n```\n")
         elif tag in self.BLOCK:
             self.out.append("\n")
+        elif tag in self.CELL:
+            self.out.append("\t")
 
     def handle_endtag(self, tag):
         if tag in ("script", "style"):
@@ -112,8 +115,10 @@ def read_statement(path: Path) -> str:
 
 
 _TL_RE = re.compile(
-    r"(?:time\s+limit(?:\s+per\s+test)?|ограничение\s+(?:по\s+)?времени(?:\s+на\s+тест)?)"
-    r"\s*[:\-—]?\s*(\d+(?:[.,]\d+)?)\s*(s|sec|second|seconds|секунд[аы]?|сек|с|ms|мс)?",
+    r"(?:time\s+limit(?:\s+per\s+test)?|ограничение\s+(?:по\s+)?времени(?:\s+на\s+тест)?"
+    r"|лимит\s+времени(?:\s+на\s+тест)?|\bTL\b)"
+    r"\s*[:\-—=]?\s*(\d+(?:[.,]\d+)?)\s*"
+    r"(ms|мс|миллисекунд\w*|millisecond\w*|s|sec|second|seconds|секунд[аы]?|сек|с)?",
     re.I,
 )
 
@@ -124,7 +129,7 @@ def parse_time_limit(statement: str) -> float | None:
         return None
     value = float(m.group(1).replace(",", "."))
     unit = (m.group(2) or "s").lower()
-    return value / 1000 if unit in ("ms", "мс") else value
+    return value / 1000 if unit.startswith(("ms", "мс", "милли", "milli")) else value
 
 
 # --- problems --------------------------------------------------------------------------

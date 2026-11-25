@@ -94,13 +94,20 @@ def _cmd_eval(args: argparse.Namespace) -> None:
 
 
 def _cmd_import(args: argparse.Namespace) -> None:
+    from hacker.analysis import parse_samples
     from hacker.importer import import_path
     from hacker.task import Task
 
     for d in import_path(args.src, Path(args.out)):
         t = Task.load(d)
         tl = t.meta.get("time_limit", "? (default 2 s, check meta.json)")
-        print(f"{d}: {len(t.wrongs)} solutions, time limit {tl}")
+        samples = len(parse_samples(t.statement))
+        print(f"{d}: {len(t.wrongs)} solutions, {samples} samples, time limit {tl}")
+        if not samples:
+            # Without samples the brute forces and the validator cannot be verified.
+            print(f"  WARNING: no samples found — check {d / 'statement.md'} (rehearsal, LOG №33)")
+        if "time_limit" not in t.meta:
+            print(f"  WARNING: time limit not found — set time_limit in {d / 'meta.json'}")
         for p in t.unsupported:
             print(f"  WARNING: {p.name}: language not supported, this pair cannot be hacked")
 
