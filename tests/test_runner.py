@@ -213,3 +213,28 @@ def test_compile_error_is_remembered(tmp_path, monkeypatch):
     second = Solution.from_code(code, ".cpp")  # a new object, as for every pair and peer
     assert second.run("", 1.0).verdict == Verdict.CE and second.compile_error
     assert calls == []  # no compiler run: the error came from the cache
+
+
+def test_borderline_tl_is_not_claimed_with_a_margin():
+    # Finishes in ~1.25 s with TL 1 s: a TL on a loaded laptop, a pass on a faster judge
+    # (1554_B/wrong_4 and 1560_F1/wrong_5 were such "TL hacks"). The grader keeps × 1.
+    ref = py("print(5)\n", "ref.py")
+    slow = py("import time\ntime.sleep(1.25)\nprint(5)\n", "slow.py")
+    agent = judge("1\n", ref, slow, ACCEPT, time_limit=1.0, confirm_all=True, tl_margin=1.5)
+    assert not agent.is_counter_test and agent.reason.startswith("TL not robust")
+    grader = judge("1\n", ref, slow, ACCEPT, time_limit=1.0)
+    assert grader.is_counter_test and grader.reason == "TL"
+
+
+def test_borderline_tl_with_a_wrong_answer_is_a_wa():
+    ref = py("print(5)\n", "ref.py")
+    slow_wrong = py("import time\ntime.sleep(1.25)\nprint(6)\n", "slow_wrong.py")
+    res = judge("1\n", ref, slow_wrong, ACCEPT, time_limit=1.0, confirm_all=True, tl_margin=1.5)
+    assert res.is_counter_test and res.reason == "WA"
+
+
+def test_real_tl_survives_the_margin():
+    ref = py("print(5)\n", "ref.py")
+    hang = py("while True:\n    pass\n", "hang.py")
+    res = judge("1\n", ref, hang, ACCEPT, time_limit=0.5, confirm_all=True, tl_margin=1.5)
+    assert res.is_counter_test and res.reason == "TL"
