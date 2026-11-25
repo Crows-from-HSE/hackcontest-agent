@@ -65,3 +65,21 @@ def test_deadline_skips_tasks_not_started(tmp_path):
     agent = Agent(FakeLLM(fake), strategies=["samples"], workdir=tmp_path / "w")
     summary = solve_all(agent, tasks, tmp_path / "out", deadline=-1, log=lambda _m: None)
     assert summary["pairs"] == 0 and summary["skipped_tasks"] == ["a", "b"]
+
+
+def test_a_failing_task_does_not_stop_the_others(tmp_path):
+    tasks = load_tasks(_two_tasks(tmp_path))
+    agent = Agent(FakeLLM(fake), strategies=["samples", "stress"], workdir=tmp_path / "w")
+    real_solve = agent.solve
+
+    def solve(task, out_dir=None):
+        if task.name == "a":
+            raise RuntimeError("disk full")
+        return real_solve(task, out_dir=out_dir)
+
+    agent.solve = solve
+    lines = []
+    summary = solve_all(agent, tasks, tmp_path / "out", log=lines.append)
+    assert summary["failed_tasks"] == ["a"] and summary["verified"] == 1
+    assert any("a: FAILED" in line for line in lines)
+    assert "FAILED (rerun with --only after a fix): a" in format_summary(summary)

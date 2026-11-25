@@ -28,12 +28,19 @@
    Агент запускает решения на C++, C, Python 3 и Java. Для Java нужен JDK (`javac` и `java`
    в PATH), запуск со стеком 64 МБ, как на Codeforces. C++ собирается как C++17, а если не
    собирается — как GNU C++20.
-4. Замерить на офлайн-наборе с моделью ФКН: настоящий baseline для защиты.
+4. Замерить на офлайн-наборе с моделью ФКН: настоящий baseline для защиты и выбор режима.
    ```bash
    hacker eval data/cc_valid --limit 10 --name fkn-naive --strategies naive
    hacker eval data/cc_valid --limit 10 --name fkn-full
-   hacker report experiments/runs/fkn-naive experiments/runs/fkn-full
+   hacker eval data/cc_valid --limit 10 --name fkn-free --strategies free
+   hacker report experiments/runs/fkn-naive experiments/runs/fkn-free experiments/runs/fkn-full
    ```
+   **Выбор режима на контест.** LLM-стратегии (`diff-gen`, `targeted`, `direct`, `tl`) получают
+   40% бюджета каждой пары.
+   - На сильной модели они добирают самые трудные пары: GLM +4 и +4, №31.
+   - На слабой не дают ничего: 0 на 7B и 30B, №8, №11, №14.
+   - Если `fkn-full` не лучше `fkn-free`, запускать контест с `--strategies free`: тогда всё
+     время пары уходит stress и mutate.
 
 ## Работа над задачами
 
