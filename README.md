@@ -49,7 +49,8 @@
         │
         ▼
   стратегии, от дешёвых к дорогим:
-  samples → stress → mutate → targeted → direct → tl → max
+  samples → stress → slow-probe → mutate → diff-gen → targeted → direct → tl → max
+  (бесплатные останавливаются на 60% бюджета пары: остальное — LLM-стратегиям)
         │ каждый кандидат
         ▼
   judge: валидатор → неверное решение (WA/RE/TL) → оракул → чекер
@@ -71,10 +72,13 @@ src/hacker/          код агента
   strategies/        стратегии поиска
   features.py        статический анализ кода → прицельные атаки
   llm.py, prompts.py клиент модели и промпты
-  agent.py           оркестратор
+  agent.py           оркестратор одной задачи
+  contest.py         hacker solve: много задач, параллельно, с продолжением и итогом
+  importer.py        файлы организаторов (md/html/pdf/json) → папки задач
   evaluate.py        офлайн-метрика и отчёты
   datasets.py        сборка офлайн-набора из CodeContests
-  cli.py             точка входа (check / solve / eval / report / fetch-cc)
+  awake.py           не даёт системе уснуть во время прогона
+  cli.py             точка входа (solve / import / eval / report / progress / check / fetch-cc)
 tasks/               локальные задачи для отладки (условие, эталон, неверные решения)
 experiments/         журнал экспериментов и результаты
 docs/                архитектура, материалы к защите
@@ -96,7 +100,7 @@ hacker fetch-cc --split valid --out data/cc_valid
 hacker eval data/cc_valid --limit 10 --name my-experiment
 hacker report experiments/runs/*/
 
-# найти контр-тесты для задачи
+# найти контр-тесты: одна задача или папка задач (день контеста — docs/contest-day.md)
 hacker solve tasks/example --out answers
 ```
 
