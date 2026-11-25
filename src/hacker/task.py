@@ -4,8 +4,8 @@ Folder layout (see tasks/README.md):
 
     <task>/
       statement.md          problem statement (the only thing that is always given)
-      wrong_*.{py,cpp,c}    wrong solutions to hack
-      ref.{py,cpp,c}        reference (optional: the contest may not give it to us)
+      wrong_*.{py,cpp,c,java}  wrong solutions to hack (other languages: reported, skipped)
+      ref.{py,cpp,c,java}   reference (optional: the contest may not give it to us)
       validator.py          human-reviewed validator, stdin → exit 0 if valid (optional)
       checker.py            testlib-style checker `checker in out ans` (optional)
       meta.json             time_limit, answer_unique, labels of wrong solutions (optional)
@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from hacker.runner import LANGS
+from hacker.runner import LANGS, OTHER_CODE_SUFFIXES
 
 SOURCE_SUFFIXES = tuple(LANGS)
 
@@ -57,6 +57,8 @@ class Task:
     time_limit: float = 2.0
     answer_unique: bool | None = None
     meta: dict = field(default_factory=dict)
+    # wrong_* files in a language we cannot run: reported in the results, never dropped silently
+    unsupported: list[Path] = field(default_factory=list)
 
     @classmethod
     def load(cls, root: Path) -> Task:
@@ -68,9 +70,9 @@ class Task:
             raise FileNotFoundError(f"{root}: no statement.md")
         meta_path = root / "meta.json"
         meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
-        wrongs = sorted(
-            p for p in root.iterdir() if p.name.startswith("wrong") and p.suffix in SOURCE_SUFFIXES
-        )
+        candidates = [p for p in root.iterdir() if p.is_file() and p.name.startswith("wrong")]
+        wrongs = sorted(p for p in candidates if p.suffix.lower() in SOURCE_SUFFIXES)
+        unsupported = sorted(p for p in candidates if p.suffix.lower() in OTHER_CODE_SUFFIXES)
         return cls(
             name=meta.get("name", root.name),
             root=root,
@@ -82,6 +84,7 @@ class Task:
             time_limit=float(meta.get("time_limit", 2.0)),
             answer_unique=meta.get("answer_unique"),
             meta=meta,
+            unsupported=unsupported,
         )
 
     def known_tests(self) -> list[tuple[str, str | None]]:

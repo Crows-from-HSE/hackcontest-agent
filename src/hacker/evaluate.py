@@ -163,6 +163,7 @@ def _summary(
         - (llm_before["calls"] + llm_before["cached"]),
         "llm_calls_uncached": llm_after["calls"] - llm_before["calls"],
         "llm_empty": llm_after.get("empty", 0) - llm_before.get("empty", 0),
+        "llm_deadline": llm_after.get("deadline", 0) - llm_before.get("deadline", 0),
         "llm_tokens": (llm_after["prompt_tokens"] + llm_after["completion_tokens"])
         - (llm_before["prompt_tokens"] + llm_before["completion_tokens"]),
         "seconds": round(time.perf_counter() - started, 1),

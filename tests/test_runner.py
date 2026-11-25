@@ -1,3 +1,4 @@
+import shutil
 import sys
 from pathlib import Path
 
@@ -150,3 +151,65 @@ def test_kill_all_children_stops_running_solutions():
 def test_python_child_prints_unicode():
     res = py("print('привет')\n").run("", 5.0)
     assert res.ok and res.stdout.strip() == "привет"
+
+
+needs_javac = pytest.mark.skipif(shutil.which("javac") is None, reason="no JDK")
+
+
+@needs_javac
+def test_java_solution_runs():
+    code = (
+        "import java.util.*;\npublic class Sol {\n  public static void main(String[] a) {\n"
+        "    Scanner s = new Scanner(System.in);\n    System.out.println(s.nextLong() * 2);\n"
+        "  }\n}\n"
+    )
+    res = Solution.from_code(code, ".java").run("21\n", 10.0)
+    assert res.verdict == Verdict.OK and res.stdout.strip() == "42"
+
+
+@needs_javac
+def test_java_entry_is_the_class_with_main_and_stack_is_big():
+    # No public class, a helper class first, deep recursion: the default JVM stack (~1 MB)
+    # would overflow at this depth, Codeforces' 64 MB does not.
+    code = (
+        "class Helper { static int depth(int n) { return n == 0 ? 0 : 1 + depth(n - 1); } }\n"
+        "class Main {\n  public static void main(String[] args) {\n"
+        "    System.out.println(Helper.depth(100000));\n  }\n}\n"
+    )
+    res = Solution.from_code(code, ".java").run("", 10.0)
+    assert res.verdict == Verdict.OK and res.stdout.strip() == "100000"
+
+
+@needs_javac
+def test_java_compile_error_is_ce():
+    assert Solution.from_code("class Main { oops }\n", ".java").run("", 5.0).verdict == Verdict.CE
+
+
+def test_cpp20_solution_builds_with_fallback_standard():
+    # Abbreviated function templates are C++20: an error under the default -std=c++17.
+    code = "#include <iostream>\nauto twice(auto x) { return x * 2; }\n"
+    code += "int main() { std::cout << twice(21); }\n"
+    res = Solution.from_code(code, ".cpp").run("", 5.0)
+    assert res.verdict == Verdict.OK and res.stdout == "42"
+
+
+def test_c_gnu_extension_builds_with_fallback_standard():
+    code = "#include <stdio.h>\nint main(void) { int x = 7; typeof(x) y = x * 6;\n"
+    code += '  printf("%d", y); return 0; }\n'
+    res = Solution.from_code(code, ".c").run("", 5.0)
+    assert res.verdict == Verdict.OK and res.stdout == "42"
+
+
+def test_compile_error_is_remembered(tmp_path, monkeypatch):
+    import hacker.runner as runner
+
+    monkeypatch.setattr(runner, "CACHE_DIR", tmp_path)
+    code = "int main( { return 0; }\n"
+    first = Solution.from_code(code, ".cpp")
+    assert first.run("", 1.0).verdict == Verdict.CE
+    assert len(list((tmp_path / "bin").glob("*.ce"))) == 2  # default and fallback standard
+    calls = []
+    monkeypatch.setattr(runner.subprocess, "run", lambda *a, **k: calls.append(a))
+    second = Solution.from_code(code, ".cpp")  # a new object, as for every pair and peer
+    assert second.run("", 1.0).verdict == Verdict.CE and second.compile_error
+    assert calls == []  # no compiler run: the error came from the cache

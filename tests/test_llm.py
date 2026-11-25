@@ -125,3 +125,54 @@ def test_empty_answer_is_counted_and_not_cached(tmp_path):
     assert llm.chat("q") == ""
     assert llm.chat("q") == "ok"
     assert llm.stats.empty == 1 and llm.stats.calls == 2
+
+
+def test_deadline_bounds_retries_and_rate_limit_waits(monkeypatch):
+    # The contest model is shared by all teams: when it keeps failing, a pair must give up at
+    # its deadline instead of sleeping through the back-off (5 + 10 + ... s for 429s).
+    import pytest
+
+    import hacker.llm as llm_mod
+    from hacker.llm import LLMError
+
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(llm_mod.time, "perf_counter", lambda: clock["now"])
+    sleeps = []
+
+    def sleep(s):
+        sleeps.append(s)
+        clock["now"] += s
+
+    monkeypatch.setattr(llm_mod.time, "sleep", sleep)
+
+    def busy(messages):
+        raise _RateLimited("Error code: 429 - Rate limit reached for requests")
+
+    llm = FakeLLM(busy)
+    with pytest.raises(LLMError, match="deadline"):
+        llm.chat("hi", tag="direct", deadline=clock["now"] + 12)
+    assert sum(sleeps) <= 12 and sleeps == [5, 7]  # second wait cut to the time left
+    assert llm.stats.deadline == 1
+
+
+def test_cached_answer_ignores_deadline(tmp_path):
+    llm = FakeLLM(["answer"])
+    llm.config.cache_dir = tmp_path
+    assert llm.chat("q") == "answer"
+    assert llm.chat("q", deadline=0.0) == "answer"  # long past, but no request is needed
+
+
+def test_request_timeout_is_cut_to_the_deadline():
+    import time
+
+    seen = []
+
+    class Probe(FakeLLM):
+        def _complete(self, messages, temperature, max_tokens):
+            seen.append(self._local.timeout)
+            return "ok", 0, 0
+
+    llm = Probe(["unused"])
+    llm.chat("a", deadline=time.perf_counter() + 30)
+    llm.chat("b")
+    assert 25 < seen[0] <= 30 and seen[1] is None  # no deadline: the configured timeout
