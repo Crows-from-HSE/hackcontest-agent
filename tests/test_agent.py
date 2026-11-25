@@ -846,3 +846,25 @@ def test_llm_reserve_keeps_time_for_llm_strategies(tmp_path, monkeypatch):
     assert len(_Probe.started) == 1 and 0.4 < _Probe.started[0] < 0.9
     # No LLM strategy ahead (the "free" preset) or an LLM strategy itself: no limit.
     assert agent._soft_limit(["busy"]) is None and agent._soft_limit(["probe", "busy"]) is None
+
+
+def test_pair_llm_calls_stop_at_the_budget_but_fallback_still_asks(tmp_path):
+    import time
+
+    import pytest
+
+    from hacker.analysis import TaskContext
+    from hacker.llm import LLMError
+    from hacker.runner import Solution
+    from hacker.strategies.base import Session
+
+    task = Task.load(EXAMPLE)
+    ctx = TaskContext(task=task, workdir=tmp_path)
+    llm = FakeLLM(lambda m: "```\n2147483647 1\n```")
+    s = Session(ctx=ctx, wrong=Solution(task.wrongs[0]), llm=llm)
+    s.started = time.perf_counter() - s.budget.seconds - s.LLM_GRACE - 5  # budget long gone
+    with pytest.raises(LLMError, match="deadline"):
+        s.chat([{"role": "user", "content": "x"}], tag="direct")
+    agent = Agent(llm, strategies=["samples"], workdir=tmp_path)
+    agent._fallback(s)  # runs after the budget by design: has its own deadline
+    assert s.found_test == "2147483647 1\n" and s.found_by == "fallback:naive"
