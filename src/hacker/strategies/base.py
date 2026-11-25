@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from typing import Protocol
 
 from hacker.analysis import TaskContext, normalize_test
-from hacker.judge import JudgeResult, PeerOracle, judge
+from hacker.judge import ConsensusOracle, JudgeResult, PeerOracle, judge
 from hacker.llm import LLM
 from hacker.runner import Solution
 
@@ -184,7 +184,8 @@ class Session:
         if res.is_counter_test and res.ref is None:
             self._sanity_check_crash(test, res, oracle if not big else None)
         elif res.is_counter_test and res.reason == "WA" and oracle is not self._peer_oracle:
-            self._peer_check_wa(test, res)
+            lone = isinstance(oracle, ConsensusOracle) and len(oracle.solutions) == 1
+            self._peer_check_wa(test, res, lone_brute=lone)
         self.attempts.append(
             Attempt(origin, res.reason, res.is_counter_test, len(test), getattr(oracle, "name", ""))
         )
@@ -220,6 +221,7 @@ class Session:
         ("WA unverifiable", 1),
         ("no oracle: WA", 1),
         ("WA vetoed", 2),
+        ("WA rejected: a single brute", 2),
         ("WA rejected: every peer", 3),
         ("RE, but", 3),
         ("TL, but", 3),
@@ -287,7 +289,7 @@ class Session:
             res.is_counter_test = False
             res.reason = "TL, but every peer needs > TL/2 too: heavy input or loaded machine"
 
-    def _peer_check_wa(self, test: str, res: JudgeResult) -> None:
+    def _peer_check_wa(self, test: str, res: JudgeResult, lone_brute: bool = False) -> None:
         """WA proven only by generated brute forces: the peers must not contradict it.
 
         - ≥3 live peers all print exactly this solution's answer → the brutes (same model,
@@ -297,6 +299,10 @@ class Session:
         then this solution is wrong by both accounts. (An earlier rule "some live peer must
         confirm the oracle" rejected 102 candidates on GLM, all in pairs hacked anyway, and
         cost a real hack on qwen 7B — LOG №19–20; removed.) Never applied to a reference.
+        - `lone_brute`: the oracle is a single brute force (the model could not write a
+          second one), so nothing cross-checks it: some live peer must print the oracle's
+          answer. On GLM top-25 this kept all 7 true single-brute WA hacks (2–4 peers agreed)
+          and dropped all 3 false ones (1558_E, no peer agreed) — LOG №38.
         """
         if self.ctx.oracle_is_reference or not self.peers or res.wrong is None or res.ref is None:
             return
@@ -308,6 +314,9 @@ class Session:
         elif len(outs) >= 3 and same_as_us == len(outs):
             res.is_counter_test = False
             res.reason = f"WA vetoed: all {len(outs)} peers print the same answer, oracle suspect"
+        elif lone_brute and not any(self.ctx.checker(test, res.ref.stdout, o) for o in outs):
+            res.is_counter_test = False
+            res.reason = "WA rejected: a single brute force and no peer agrees with it"
 
     def submit_unverified(self, test: str, origin: str) -> None:
         """Baseline only: accept a test without any local check."""

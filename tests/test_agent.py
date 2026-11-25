@@ -909,3 +909,39 @@ def test_eval_claims_on_a_task_without_reference_are_not_false(tmp_path):
     s = evaluate(agent, [Task.load(task_dir)], "e", tmp_path / "runs")
     assert s["claimed"] == 1 and s["ungradable"] == 1
     assert s["false_claims"] == 0 and s["false_verified"] == 0 and s["hacked"] == 0
+
+
+def test_wa_from_a_single_brute_needs_a_peer_that_agrees(tmp_path):
+    # 1558_E on GLM top-25: the model wrote one (wrong) brute force, nothing cross-checked it,
+    # and 3 false WA were claimed; in every true single-brute hack some peer agreed (LOG №38).
+    from hacker.analysis import TaskContext
+    from hacker.judge import ConsensusOracle
+    from hacker.runner import Solution
+    from hacker.strategies.base import Session
+
+    def py(code):
+        return Solution.from_code(code, ".py")
+
+    task = Task.load(EXAMPLE)
+    target = py("print(5)\n")  # actually right on "2 3"
+    wrong_brute = py("print(6)  # lone brute\n")
+
+    def session(brutes, peers):
+        ctx = TaskContext(
+            task=task,
+            workdir=tmp_path,
+            validator_trusted=True,
+            brutes=brutes,
+            oracle=ConsensusOracle(brutes),
+        )
+        return Session(ctx=ctx, wrong=target, llm=FakeLLM([]), peers=peers)
+
+    no_agree = [py("print(5)  # p1\n"), py("print(7)  # p2\n")]
+    res = session([wrong_brute], no_agree).check("2 3\n", "t")
+    assert not res.is_counter_test and res.reason.startswith("WA rejected: a single brute")
+    one_agrees = [py("print(6)  # p3\n"), py("print(7)  # p4\n")]
+    res = session([wrong_brute], one_agrees).check("2 3\n", "t")
+    assert res.is_counter_test and res.reason == "WA"
+    two = [wrong_brute, py("print(6)  # second brute\n")]
+    res = session(two, [py("print(5)  # p5\n"), py("print(7)  # p6\n")]).check("2 3\n", "t")
+    assert res.is_counter_test and res.reason == "WA"  # two brutes agree: the old rules apply
