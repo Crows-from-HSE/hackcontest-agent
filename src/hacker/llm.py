@@ -78,6 +78,7 @@ class LLMStats:
     # Answers with no text: a reasoning model spent max_tokens on hidden thinking
     # (glm-5.3-flash cannot turn thinking off: 29 of 312 `direct` calls, LOG №26).
     empty: int = 0
+    deadline: int = 0  # calls given up at the caller's deadline (pair budget used up)
 
     def as_dict(self) -> dict[str, float]:
         return dict(self.__dict__)
@@ -125,6 +126,7 @@ class LLM:
         self._lock = threading.Lock()
         self._slots = threading.Semaphore(max(1, self.config.max_concurrency))
         self._client = None
+        self._local = threading.local()  # per-thread request timeout (see chat(deadline=...))
 
     @classmethod
     def from_env(cls) -> LLM:
@@ -144,7 +146,7 @@ class LLM:
                 base_url=self.config.base_url,
                 api_key=self.config.api_key,
                 timeout=self.config.timeout,
-                max_retries=1,
+                max_retries=0,  # chat() retries itself, within the caller's deadline
             )
         resp = self._client.chat.completions.create(
             model=self.config.model,
@@ -152,6 +154,7 @@ class LLM:
             temperature=temperature,
             max_tokens=max_tokens,
             extra_body=self.config.extra_body,
+            timeout=getattr(self._local, "timeout", None) or self.config.timeout,
         )
         choice = resp.choices[0]
         text = choice.message.content or ""
@@ -173,8 +176,16 @@ class LLM:
         max_tokens: int | None = None,
         tag: str = "",
         sample: int = 0,
+        deadline: float | None = None,
     ) -> str:
-        """One completion. `sample` distinguishes deliberate repeats in the cache key."""
+        """One completion. `sample` distinguishes deliberate repeats in the cache key.
+
+        `deadline` (a `time.perf_counter()` value) bounds the whole call: the request timeout,
+        the wait for a free slot and the pauses between retries are cut to the time left, and
+        LLMError is raised once it passes. The contest model is shared by every team, so a
+        congested endpoint must not stall a pair far beyond its budget. Cached answers are
+        returned regardless of the deadline.
+        """
         messages: list[Message] = []
         if system:
             messages.append({"role": "system", "content": system})
@@ -204,26 +215,43 @@ class LLM:
         last_error: Exception | None = None
         errors = rate_limited = 0
         while True:
+            if deadline is not None and deadline - time.perf_counter() < 1.0:
+                self._deadline_passed(tag, last_error)
+            if deadline is None:
+                self._slots.acquire()
+            elif not self._slots.acquire(timeout=deadline - time.perf_counter()):
+                self._deadline_passed(tag, last_error)  # every slot busy until the deadline
+            error: Exception | None = None
             try:
-                with self._slots:
-                    out = self._complete(messages, temp, mtok)
+                if deadline is not None:
+                    left = max(1.0, deadline - time.perf_counter())
+                    self._local.timeout = min(self.config.timeout, left)
+                out = self._complete(messages, temp, mtok)
+            except Exception as e:  # network, rate limit, timeout, malformed response
+                error = e
+            finally:
+                self._local.timeout = None
+                self._slots.release()  # never hold a slot while backing off
+            if error is None:
                 raw, ptok, ctok = out[:3]
                 meta = out[3] if len(out) > 3 else {}
                 break
-            except Exception as e:  # network, rate limit, malformed response
-                last_error = e
-                with self._lock:
-                    self.stats.errors += 1
-                if is_rate_limit(e):
-                    rate_limited += 1
-                    if rate_limited > self.config.rate_limit_retries:
-                        raise LLMError(f"LLM rate limit persists: {e}") from e
-                    time.sleep(retry_after(e) or min(5 * 2 ** (rate_limited - 1), 120))
-                else:
-                    errors += 1
-                    if errors > self.config.max_retries:
-                        raise LLMError(f"LLM call failed: {last_error}") from last_error
-                    time.sleep(min(2**errors, 10))
+            last_error = error
+            with self._lock:
+                self.stats.errors += 1
+            if is_rate_limit(error):
+                rate_limited += 1
+                if rate_limited > self.config.rate_limit_retries:
+                    raise LLMError(f"LLM rate limit persists: {error}") from error
+                wait = retry_after(error) or min(5 * 2 ** (rate_limited - 1), 120)
+            else:
+                errors += 1
+                if errors > self.config.max_retries:
+                    raise LLMError(f"LLM call failed: {error}") from error
+                wait = min(2**errors, 10)
+            if deadline is not None:
+                wait = min(wait, max(0.0, deadline - time.perf_counter()))
+            time.sleep(wait)
         elapsed = time.perf_counter() - start
         text = strip_thinking(raw)
 
@@ -249,6 +277,12 @@ class LLM:
             }
         )
         return text
+
+    def _deadline_passed(self, tag: str, last_error: Exception | None) -> None:
+        with self._lock:
+            self.stats.deadline += 1
+        why = f" (last error: {last_error})" if last_error is not None else ""
+        raise LLMError(f"LLM deadline passed for {tag!r}{why}")
 
     # --- cache and log -------------------------------------------------------------
 

@@ -187,6 +187,7 @@ def _needs_shim() -> bool:
                 capture_output=True,
                 text=True,
                 timeout=COMPILE_TIMEOUT,
+                creationflags=CREATE_NO_WINDOW,
             )
             _SHIM_CACHED = proc.returncode != 0
         except (OSError, subprocess.TimeoutExpired):

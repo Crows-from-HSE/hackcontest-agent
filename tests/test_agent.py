@@ -875,3 +875,25 @@ def test_uncompilable_wrong_solution_skips_the_search(tmp_path):
     res = agent.hack(ctx, task.wrongs[0])
     assert not res.found and res.candidates == 0
     assert any("does not compile locally" in n for n in ctx.notes)
+
+
+def test_pair_llm_calls_stop_at_the_budget_but_fallback_still_asks(tmp_path):
+    import time
+
+    import pytest
+
+    from hacker.analysis import TaskContext
+    from hacker.llm import LLMError
+    from hacker.runner import Solution
+    from hacker.strategies.base import Session
+
+    task = Task.load(EXAMPLE)
+    ctx = TaskContext(task=task, workdir=tmp_path)
+    llm = FakeLLM(lambda m: "```\n2147483647 1\n```")
+    s = Session(ctx=ctx, wrong=Solution(task.wrongs[0]), llm=llm)
+    s.started = time.perf_counter() - s.budget.seconds - s.LLM_GRACE - 5  # budget long gone
+    with pytest.raises(LLMError, match="deadline"):
+        s.chat([{"role": "user", "content": "x"}], tag="direct")
+    agent = Agent(llm, strategies=["samples"], workdir=tmp_path)
+    agent._fallback(s)  # runs after the budget by design: has its own deadline
+    assert s.found_test == "2147483647 1\n" and s.found_by == "fallback:naive"
