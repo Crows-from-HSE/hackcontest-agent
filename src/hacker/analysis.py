@@ -18,6 +18,7 @@ import json
 import re
 import shlex
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -457,7 +458,14 @@ class Analyzer:
         if not ctx.answer_unique and ctx.checker is tokens_equal:
             ctx.notes.append("answer is not unique and there is no checker: only RE/TL count")
             return
-        for i, (kind, style) in enumerate(prompts.BRUTE_STYLES):
+        styles = list(enumerate(prompts.BRUTE_STYLES))
+        # The first n_brutes styles are requested at once (each only waits on the model);
+        # the next style is tried only if one of them failed — as the sequential order did.
+        first = styles[: self.n_brutes]
+        with ThreadPoolExecutor(max(1, len(first))) as pool:
+            built = list(pool.map(lambda st: self._brute(ctx, st[0], *st[1]), first))
+        ctx.brutes = [b for b in built if b is not None]
+        for i, (kind, style) in styles[self.n_brutes :]:
             if len(ctx.brutes) >= self.n_brutes:
                 break
             sol = self._brute(ctx, i, kind, style)
@@ -622,20 +630,33 @@ class Analyzer:
         ctx = TaskContext(task=task, workdir=workdir)
         ctx.samples = parse_samples(task.statement)
         progress(f"[{task.name}] samples: {len(ctx.samples)}")
-        steps = [
-            ("spec", self.build_spec),
-            ("validator", self.build_validator),
-            ("checker", self.build_checker),
-            ("oracle", self.build_oracle),
-            ("generator", self.build_generator),
-            ("second opinion", self.second_opinion),
-        ]
-        for name, step in steps:
+
+        def run(name: str, step: Callable[[TaskContext], None]) -> None:
             try:
                 step(ctx)
             except Exception as e:  # noqa: BLE001 — e.g. LLM outage: degrade, don't crash
                 ctx.notes.append(f"{name} step failed: {e!r}"[:300])
+
+        for name, step in (
+            ("spec", self.build_spec),
+            ("validator", self.build_validator),
+            ("checker", self.build_checker),
+        ):
+            run(name, step)
             progress(f"[{task.name}] {name}: {self._describe(ctx, name)}")
+        # Brute forces and the generator need only the spec, validator and checker: on a slow
+        # model asking for them at once cuts the analysis time; the prompts are unchanged.
+        with ThreadPoolExecutor(2) as pool:
+            done = [
+                pool.submit(run, "oracle", self.build_oracle),
+                pool.submit(run, "generator", self.build_generator),
+            ]
+            for future in done:
+                future.result()
+        for name in ("oracle", "generator"):
+            progress(f"[{task.name}] {name}: {self._describe(ctx, name)}")
+        run("second opinion", self.second_opinion)
+        progress(f"[{task.name}] second opinion: {self._describe(ctx, 'second opinion')}")
         (workdir / "context.json").write_text(
             json.dumps({"spec": ctx.spec, **ctx.summary()}, indent=2, ensure_ascii=False),
             encoding="utf-8",
