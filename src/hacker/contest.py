@@ -1,0 +1,151 @@
+"""Contest day: `hacker solve` over a folder of tasks.
+
+Tasks run in parallel (`task_parallel`) and are resumable: a task is finished once
+`<out>/<task>/report.json` exists, so after a crash or a reboot the same command with
+`resume=True` continues where it stopped. The summary separates what we can rely on:
+
+- verified — a counter-test proven locally (validator + oracle / confirmed crash);
+- guess — the fallback's unverified answer (free unless wrong tests are penalized);
+- empty — nothing to submit, with the most frequent reason from the pair's attempts.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from collections import Counter
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from hacker.agent import Agent
+from hacker.task import Task
+
+
+def solve_all(
+    agent: Agent,
+    tasks: list[Task],
+    out: Path,
+    task_parallel: int = 1,
+    resume: bool = False,
+    deadline: float | None = None,
+    log: Callable[[str], None] = print,
+) -> dict:
+    """Solve every task, write `<out>/summary.json`, return the summary.
+
+    `deadline` (seconds from the start): tasks not started by then are skipped and listed.
+    """
+    out.mkdir(parents=True, exist_ok=True)
+    todo = [t for t in tasks if not (resume and (out / t.name / "report.json").exists())]
+    if resume:
+        log(f"resume: {len(tasks) - len(todo)} tasks already solved, {len(todo)} left")
+    started = time.perf_counter()
+    skipped: list[str] = []
+    lock = threading.Lock()
+
+    def run(task: Task) -> None:
+        if deadline is not None and time.perf_counter() - started > deadline:
+            with lock:
+                skipped.append(task.name)
+            return
+        results = [r.as_dict() for r in agent.solve(task, out_dir=out)]
+        counts = Counter(_status(r) for r in results)
+        log(
+            f"{task.name}: verified {counts['verified']}, guesses {counts['guess']}, "
+            f"empty {counts['empty']} of {len(results)} → {out / task.name}"
+        )
+
+    # Tasks in parallel share the CPU: keep it small, TL verdicts get noisy under load.
+    with ThreadPoolExecutor(max(1, task_parallel)) as pool:
+        for future in [pool.submit(run, t) for t in todo]:
+            future.result()
+    summary = collect(out, [t.name for t in tasks])
+    if skipped:
+        summary["skipped_tasks"] = sorted(skipped)
+    (out / "summary.json").write_text(
+        json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    return summary
+
+
+def _status(r: dict) -> str:
+    if not r.get("found"):
+        return "empty"
+    return "verified" if r.get("verified") else "guess"
+
+
+def _why(r: dict) -> str:
+    """Why a pair has no verified test: an explicit verdict or its most frequent judge result."""
+    if _status(r) == "verified":
+        return ""
+    if not r.get("found") and r.get("verdict"):
+        return str(r["verdict"])
+    results = Counter(
+        a["result"][:70] for a in r.get("attempts", []) if a.get("result") != "unverified"
+    )
+    if not results:
+        return "no candidates"
+    reason, n = results.most_common(1)[0]
+    return f"{reason} ×{n} of {sum(results.values())} candidates"
+
+
+def collect(out: Path, names: list[str]) -> dict:
+    """Summary of the finished tasks among `names`, read from their report.json files."""
+    rows, notes = [], {}
+    for name in names:
+        report = out / name / "report.json"
+        if not report.exists():
+            continue
+        data = json.loads(report.read_text(encoding="utf-8"))
+        notes[name] = data.get("context", {}).get("notes", [])
+        for r in data["results"]:
+            rows.append(
+                {
+                    "task": name,
+                    "wrong": r["wrong"],
+                    "status": _status(r),
+                    "by": r.get("strategy"),
+                    "verdict": r.get("verdict"),
+                    "why": _why(r),
+                }
+            )
+    counts = Counter(row["status"] for row in rows)
+    return {
+        "tasks": len(notes),
+        "pairs": len(rows),
+        "verified": counts["verified"],
+        "guess": counts["guess"],
+        "empty": counts["empty"],
+        "rows": rows,
+        "notes": notes,
+    }
+
+
+def format_summary(summary: dict) -> str:
+    """Plain-text table for the terminal: per task, the total, then every pair to look at."""
+    per_task: dict[str, Counter] = {}
+    for row in summary["rows"]:
+        per_task.setdefault(row["task"], Counter())[row["status"]] += 1
+    head = f"{'task':<20} {'pairs':>5} {'verified':>8} {'guess':>5} {'empty':>5}"
+    lines = [head, "-" * len(head)]
+    for task, c in per_task.items():
+        lines.append(
+            f"{task:<20} {sum(c.values()):>5} {c['verified']:>8} {c['guess']:>5} {c['empty']:>5}"
+        )
+    lines.append("-" * len(head))
+    lines.append(
+        f"{'TOTAL':<20} {summary['pairs']:>5} {summary['verified']:>8} "
+        f"{summary['guess']:>5} {summary['empty']:>5}"
+    )
+    look = [r for r in summary["rows"] if r["status"] != "verified"]
+    if look:
+        lines.append("\nNot verified (see <out>/<task>/report.json and docs/contest-day.md):")
+        for r in look:
+            lines.append(f"  {r['task']}/{r['wrong']}: {r['status']} — {r['why']}")
+    for task, task_notes in summary.get("notes", {}).items():
+        if task_notes and any(r["task"] == task for r in look):
+            lines.append(f"  notes {task}: " + "; ".join(n[:120] for n in task_notes[:4]))
+    if summary.get("skipped_tasks"):
+        lines.append("\nSkipped (deadline): " + ", ".join(summary["skipped_tasks"]))
+    return "\n".join(lines)

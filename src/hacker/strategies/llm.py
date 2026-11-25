@@ -26,6 +26,7 @@ class Direct:
     """Bug hypothesis → program printing a test → judge → feedback, up to `rounds` times."""
 
     name = "direct"
+    uses_llm = True
 
     def __init__(self, rounds: int = 3):
         self.rounds = rounds
@@ -57,6 +58,7 @@ class Targeted:
     """One LLM call per pattern found by static analysis (features.detect)."""
 
     name = "targeted"
+    uses_llm = True
 
     def __init__(self, max_attacks: int = 3):
         self.max_attacks = max_attacks
@@ -83,6 +85,7 @@ class Targeted:
 
 class TimeLimit:
     name = "tl"
+    uses_llm = True
 
     def run(self, s: Session) -> None:
         if not s.can_call_llm():
@@ -107,12 +110,13 @@ class Naive:
     """
 
     name = "naive"
+    uses_llm = True
 
     @staticmethod
-    def ask(s: Session) -> str | None:
+    def ask(s: Session, deadline: float | None = None) -> str | None:
         """One plain request for a failing test (same prompt as the baseline: cache-shared)."""
         prompt = prompts.NAIVE.format(statement=s.ctx.task.statement, lang=s.lang, code=_code(s))
-        answer = s.chat([{"role": "user", "content": prompt}], tag="naive")
+        answer = s.chat([{"role": "user", "content": prompt}], tag="naive", deadline=deadline)
         return extract_code(answer, "text")
 
     def run(self, s: Session) -> None:
@@ -121,3 +125,72 @@ class Naive:
         test = self.ask(s)
         if test and test.strip():
             s.submit_unverified(test, self.name)
+
+
+class DiffGen:
+    """The model sees the wrong solution next to a verified correct-but-slow one (the brute
+    force from the task analysis) and writes a generator of small inputs where they are likely
+    to differ; the generator is stress-tested against the oracle over many seeds.
+
+    Two fixes over `direct`, both from the LLM-strategy analysis: comparing two programs is
+    easier than finding a bug blind, and a family of inputs turns an approximately right
+    hypothesis into a hack where a single hand-made test misses.
+    """
+
+    name = "diff-gen"
+    uses_llm = True
+
+    def __init__(self, rounds: int = 2, seeds: int = 60):
+        self.rounds = rounds
+        self.seeds = seeds
+
+    def run(self, s: Session) -> None:
+        from hacker.runner import Solution
+
+        brutes = s.ctx.brutes
+        reference = (
+            brutes[0].source.read_text(encoding="utf-8", errors="replace")[:MAX_CODE_CHARS]
+            if brutes
+            else "(not available: reason about the statement instead)"
+        )
+        prompt = prompts.DIFF_GEN.format(
+            statement=s.ctx.task.statement,
+            spec=s.ctx.spec_text,
+            reference=reference,
+            lang=s.lang,
+            code=_code(s),
+        )
+        messages = [{"role": "user", "content": prompt}]
+        for r in range(self.rounds):
+            if not s.can_call_llm():
+                return
+            answer = s.chat(messages, tag=self.name, sample=r)
+            program = extract_code(answer, "python")
+            produced = invalid = errors = 0
+            example = ""
+            if program:
+                gen = Solution.from_code(program, ".py", name="diffgen.py")
+                for seed in range(1, self.seeds + 1):
+                    out = gen.run("", 10.0, args=[str(seed)])
+                    if not out.ok or not out.stdout.strip():
+                        errors += 1
+                        if errors >= 5 and produced == 0:
+                            break
+                        continue
+                    produced += 1
+                    res = s.check(out.stdout, self.name)
+                    if s.found is not None or s.out_of_budget():
+                        return
+                    if res is not None and res.valid is False:
+                        invalid += 1
+                    elif res is not None and not example:
+                        example = f"; e.g. on\n{out.stdout[:300]}\nboth printed {res.reason!r}"
+            messages += [
+                {"role": "assistant", "content": answer},
+                {
+                    "role": "user",
+                    "content": prompts.DIFF_GEN_RETRY.format(
+                        produced=produced, invalid=invalid, errors=errors, example=example
+                    ),
+                },
+            ]

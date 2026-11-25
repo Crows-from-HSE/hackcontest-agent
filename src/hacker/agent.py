@@ -10,9 +10,9 @@ from pathlib import Path
 
 from hacker.analysis import Analyzer, TaskContext, log
 from hacker.llm import LLM
-from hacker.runner import Solution
+from hacker.runner import CachedSolution, Solution
 from hacker.strategies import ALL, DEFAULT_ORDER, Session
-from hacker.strategies.base import Attempt, Budget
+from hacker.strategies.base import Attempt, Budget, uses_llm
 from hacker.strategies.llm import Naive
 
 
@@ -39,6 +39,9 @@ class HackResult:
 
 
 class Agent:
+    # The fallback runs after the pair budget is spent: it gets its own time for one request.
+    FALLBACK_SECONDS = 120.0
+
     def __init__(
         self,
         llm: LLM,
@@ -71,7 +74,11 @@ class Agent:
 
     def hack(self, ctx: TaskContext, wrong_path: Path) -> HackResult:
         wrong = Solution(wrong_path)
-        peers = [Solution(p) for p in ctx.task.wrongs if p != wrong_path] if self.use_peers else []
+        peers = (
+            [CachedSolution(Solution(p), ctx.run_cache) for p in ctx.task.wrongs if p != wrong_path]
+            if self.use_peers
+            else []
+        )
         session = Session(
             ctx=ctx,
             wrong=wrong,
@@ -82,15 +89,30 @@ class Agent:
         )
         start = time.perf_counter()
         order = list(self.order)
+        if not wrong.build():
+            # Every candidate would end as "does not compile locally": do not spend the budget.
+            # The fallback still guesses from the source code.
+            why = " ".join((wrong.compile_error or "").split())[:300]
+            note = f"{wrong_path.name}: does not compile locally, search skipped: {why}"
+            ctx.notes.append(note)
+            log(f"[{ctx.task.name}] WARNING {note}")
+            order = []
         i = 0
         while i < len(order):
             name = order[i]
+            session.soft_limit = None  # a skipped strategy must not leave its share behind
             if session.out_of_budget():
                 break
+            limit = self._soft_limit(order[i:])
+            if limit is not None and session.elapsed() > limit:
+                i += 1  # this free strategy is out of its share; LLM strategies still have time
+                continue
+            session.soft_limit = limit
             try:
                 ALL[name]().run(session)
             except Exception as e:  # noqa: BLE001 — one broken strategy must not lose the pair
                 ctx.notes.append(f"{wrong_path.name}: strategy {name} crashed: {e!r}")
+            session.soft_limit = None
             if name == "slow-probe" and session.slow_hint and "tl" in order[i + 1 :]:
                 order.remove("tl")
                 order.insert(i + 1, "tl")  # measured evidence of slowness: attack the time now
@@ -119,6 +141,15 @@ class Agent:
         )
         return result
 
+    def _soft_limit(self, rest: list[str]) -> float | None:
+        """Time limit for a free strategy while an LLM strategy is still ahead in `rest`."""
+        reserve = self.budget.llm_reserve
+        if reserve <= 0 or uses_llm(ALL[rest[0]]):
+            return None
+        if not any(uses_llm(ALL[n]) for n in rest[1:]):
+            return None
+        return self.budget.seconds * (1 - reserve)
+
     def _fallback(self, session: Session) -> None:
         """No verified counter-test: submit the best guess instead of nothing.
 
@@ -132,7 +163,7 @@ class Agent:
             session.submit_unverified(suspect[0], "fallback:suspect")
             return
         try:
-            test = Naive.ask(session)
+            test = Naive.ask(session, deadline=time.perf_counter() + self.FALLBACK_SECONDS)
         except Exception:  # noqa: BLE001 — LLM outage / offline cache miss
             return
         if not test or not test.strip():
@@ -145,6 +176,13 @@ class Agent:
         ctx = self.prepare(task)
         with ThreadPoolExecutor(max(1, self.parallel)) as pool:
             results = list(pool.map(lambda w: self.hack(ctx, w), task.wrongs))
+        for path in task.unsupported:
+            log(f"[{task.name}] WARNING {path.name}: language not supported, pair skipped")
+            results.append(
+                HackResult(
+                    task.name, path.name, False, None, None, "unsupported language", 0, 0, 0.0
+                )
+            )
         if out_dir is not None:
             d = out_dir / task.name
             d.mkdir(parents=True, exist_ok=True)

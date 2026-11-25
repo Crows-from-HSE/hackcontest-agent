@@ -121,7 +121,9 @@ def test_slow_brute_is_not_rejected_on_big_sample(tmp_path):
     task = Task.load(EXAMPLE)
     for brute, expect in ((slow, True), (wrong, False)):
         ctx = TaskContext(task=task, workdir=tmp_path, samples=[("1000000000\n", "1000000000\n")])
-        an = Analyzer(FakeLLM(lambda m, b=brute: b), sample_tl=0.5)
+        an = Analyzer(
+            FakeLLM(lambda m, b=brute: b), sample_tl=3.0
+        )  # Windows CI starts Python slowly
         assert (an._brute(ctx, 0, "brute-force", "x") is not None) == expect
 
 
@@ -406,12 +408,12 @@ def test_evaluate_checkpoints_and_deadline(tmp_path):
 def test_strategy_presets():
     from hacker.strategies import resolve_strategies
 
-    assert resolve_strategies("free") == ["samples", "slow-probe", "stress", "mutate", "max"]
+    assert resolve_strategies("free") == ["samples", "stress", "slow-probe", "mutate", "max"]
     assert resolve_strategies("a, b") == ["a", "b"]
     assert resolve_strategies("") is None
 
 
-def test_wa_needs_a_peer_confirming_the_oracle(tmp_path):
+def test_wa_not_blocked_by_peers_that_disagree_with_everyone(tmp_path):
     from hacker.analysis import TaskContext
     from hacker.judge import ConsensusOracle
     from hacker.runner import Solution
@@ -421,25 +423,56 @@ def test_wa_needs_a_peer_confirming_the_oracle(tmp_path):
         return Solution.from_code(code, ".py")
 
     task = Task.load(EXAMPLE)
-    wrong_brutes = [
-        py(f"a, b = map(int, input().split())\nprint(a * b)  # {i}\n") for i in range(2)
-    ]
+    brutes = [py(f"a, b = map(int, input().split())\nprint(a + b)  # {i}\n") for i in range(2)]
     ctx = TaskContext(
-        task=task, workdir=tmp_path, validator_trusted=True, oracle=ConsensusOracle(wrong_brutes)
+        task=task, workdir=tmp_path, validator_trusted=True, oracle=ConsensusOracle(brutes)
     )
-    target = py("a, b = map(int, input().split())\nprint(a + b)\n")
-    # Two live peers, neither prints the brutes' answer: nobody confirms the oracle.
-    peers = [
-        py("a, b = map(int, input().split())\nprint(a + b)  # p\n"),
-        py("print(-1)\n"),
-        py("raise SystemExit(1)\n"),
-    ]
+    target = py("a, b = map(int, input().split())\nprint(a * b)\n")
+    # Peers are wrong in their own ways (as wrong solutions are): they confirm neither the
+    # oracle nor the target. That is no reason to drop the WA (LOG №19–20).
+    peers = [py("print(-1)\n"), py("print(0)\n"), py("raise SystemExit(1)\n")]
     res = Session(ctx=ctx, wrong=target, llm=FakeLLM([]), peers=peers).check("2 3\n", "t")
-    assert not res.is_counter_test and "confirms the oracle" in res.reason
-    # A peer that agrees with the oracle makes the WA stand.
-    peers.append(py("a, b = map(int, input().split())\nprint(a * b)  # p\n"))
-    res = Session(ctx=ctx, wrong=target, llm=FakeLLM([]), peers=peers).check("2 3\n", "t")
-    assert res.is_counter_test
+    assert res.is_counter_test and res.reason == "WA"
+
+
+def test_peer_oracle_needs_every_peer(tmp_path):
+    from hacker.analysis import TaskContext
+    from hacker.runner import Solution
+    from hacker.strategies.base import Session
+
+    def py(code):
+        return Solution.from_code(code, ".py")
+
+    task = Task.load(EXAMPLE)
+    ctx = TaskContext(task=task, workdir=tmp_path, validator_trusted=True)  # no brute oracle
+    target = py("a, b = map(int, input().split())\nprint(a * b)\n")
+    good = [py(f"a, b = map(int, input().split())\nprint(a + b)  # {i}\n") for i in range(3)]
+    crash = py("raise SystemExit(1)\n")
+    # 3 of 4 peers agree, one crashed: not enough any more.
+    res = Session(ctx=ctx, wrong=target, llm=FakeLLM([]), peers=[*good, crash]).check("2 3\n", "t")
+    assert not res.is_counter_test
+    res = Session(ctx=ctx, wrong=target, llm=FakeLLM([]), peers=good).check("2 3\n", "t")
+    assert res.is_counter_test and res.reason == "WA"
+
+
+def test_agent_needs_every_run_to_fail_grader_majority(tmp_path):
+    from hacker.judge import judge
+    from hacker.runner import Solution
+
+    # Fails on the 1st and 3rd run only (a counter file in a fixed place emulates flakiness).
+    state = tmp_path / "n"
+    flaky = Solution.from_code(
+        f"import pathlib\np = pathlib.Path({str(state)!r})\n"
+        "n = int(p.read_text()) if p.exists() else 0\np.write_text(str(n + 1))\n"
+        "if n % 2 == 0:\n    raise SystemExit(1)\nprint(5)\n",
+        ".py",
+    )
+    ok = Solution.from_code("print(5)\n", ".py")
+    accept = lambda _: True  # noqa: E731
+    assert judge("2 3\n", ok, flaky, accept).is_counter_test  # majority 2/3
+    state.unlink()
+    res = judge("2 3\n", ok, flaky, accept, confirm_all=True)
+    assert not res.is_counter_test and "not reproducible" in res.reason
 
 
 def test_second_opinion_fixes_overstrict_validator(tmp_path):
@@ -594,3 +627,273 @@ def test_tl_moves_forward_after_slow_probe(tmp_path, monkeypatch):
     task = Task.load(EXAMPLE)
     agent.hack(TaskContext(task=task, workdir=tmp_path), task.wrongs[0])
     assert ran == ["slow-probe", "tl", "targeted", "direct"]
+
+
+def test_mutate_line_keeps_length_and_values():
+    import random
+
+    from hacker.strategies.basic import mutate, mutate_line
+
+    rng = random.Random(1)
+    base = ["5", "1", "4", "2", "3"]
+    seen = set()
+    for _ in range(50):
+        out = mutate_line(base, rng)
+        assert len(out) == 5 and set(out) <= set(base)
+        seen.add(tuple(out))
+    assert ("1", "2", "3", "4", "5") in seen and ("5", "4", "3", "2", "1") in seen
+    assert any(len(set(o)) == 1 for o in seen)  # all equal
+    # The first line ("5") is a count and is never reordered; structure is preserved.
+    for _ in range(30):
+        m = mutate("5\n5 1 4 2 3\n", rng, [0, 1])
+        assert len(m.split("\n")[1].split()) == 5
+
+
+def test_run_cache_dedupes_concurrent_runs(tmp_path):
+    import threading
+
+    from hacker.runner import CachedSolution, RunCache, Solution
+
+    counter = tmp_path / "count"
+    sol = Solution.from_code(
+        f"import pathlib, time\np = pathlib.Path({str(counter)!r})\n"
+        "p.write_text(str(int(p.read_text()) + 1 if p.exists() else 1))\n"
+        "time.sleep(0.3)\nprint(1)\n",
+        ".py",
+    )
+    cache = RunCache()
+    cached = CachedSolution(sol, cache)
+    out = []
+    threads = [
+        threading.Thread(target=lambda: out.append(cached.run("x\n", 5.0))) for _ in range(5)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(out) == 5 and all(r.ok for r in out)
+    assert counter.read_text() == "1" and cache.hits == 4  # ran once, four waited
+
+
+def test_crash_first_catches_crash_when_brute_is_too_slow(tmp_path):
+    from hacker.analysis import TaskContext
+    from hacker.judge import ConsensusOracle
+    from hacker.runner import Solution
+    from hacker.strategies.base import Session
+
+    def py(code):
+        return Solution.from_code(code, ".py")
+
+    task = Task.load(EXAMPLE)  # TL 1 s, brute gets 3 s
+    slow_brute = [py(f"import time\ntime.sleep(5)  # {i}\n") for i in range(2)]
+    ctx = TaskContext(
+        task=task,
+        workdir=tmp_path,
+        validator_trusted=True,
+        validator_strict=True,
+        oracle=ConsensusOracle(slow_brute),
+    )
+    crash = py("raise SystemExit(3)\n")
+    peers = [py(f"a, b = map(int, input().split())\nprint(a + b)  # {i}\n") for i in range(3)]
+    res = Session(ctx=ctx, wrong=crash, llm=FakeLLM([]), peers=peers).check("2 3\n", "t")
+    assert res.is_counter_test and res.reason == "RE"
+
+
+def test_sibling_hack_is_tried_first(tmp_path):
+    from hacker.analysis import TaskContext
+    from hacker.judge import ConsensusOracle
+    from hacker.runner import Solution
+    from hacker.strategies.base import Session
+
+    def py(code):
+        return Solution.from_code(code, ".py")
+
+    task = Task.load(EXAMPLE)
+    brutes = [py(f"a, b = map(int, input().split())\nprint(a + b)  # {i}\n") for i in range(2)]
+    ctx = TaskContext(
+        task=task, workdir=tmp_path, validator_trusted=True, oracle=ConsensusOracle(brutes)
+    )
+    ctx.shared_hacks.append("7 7\n")  # a sibling's winning test
+    wrong = py("a, b = map(int, input().split())\nprint(a + b + (a == 7))\n")
+    s = Session(ctx=ctx, wrong=wrong, llm=FakeLLM([]))
+    s.check("1 1\n", "stress")
+    assert s.found is not None and s.found_by == "sibling" and s.found_test == "7 7\n"
+
+
+def test_tl_rejected_when_peers_are_slow_too(tmp_path):
+    from hacker.analysis import TaskContext
+    from hacker.runner import Solution
+    from hacker.strategies.base import Session
+
+    def py(code):
+        return Solution.from_code(code, ".py")
+
+    task = Task.load(EXAMPLE)  # TL 1 s
+    ctx = TaskContext(task=task, workdir=tmp_path, validator_trusted=True, validator_strict=True)
+    slow = py("import time\ntime.sleep(3)\n")
+    peers_slow = [py(f"import time\ntime.sleep(0.7)\nprint(5)  # {i}\n") for i in range(3)]
+    big = "1 " * 15000 + "\n"
+    res = Session(ctx=ctx, wrong=slow, llm=FakeLLM([]), peers=peers_slow).check(big, "t")
+    assert not res.is_counter_test and "loaded machine" in res.reason
+
+
+def test_evaluate_resume_skips_finished_tasks(tmp_path):
+    import shutil
+
+    for i in range(2):
+        shutil.copytree(EXAMPLE, tmp_path / "tasks" / f"t{i}")
+    from hacker.task import load_tasks
+
+    tasks = load_tasks(tmp_path / "tasks")
+    llm = FakeLLM(fake)
+    agent = Agent(llm, strategies=["direct"], workdir=tmp_path / "w", parallel=1)
+    evaluate(agent, tasks[:1], "r", tmp_path / "runs")  # "interrupted" after t0
+    calls_before = llm.stats.calls
+    summary = evaluate(agent, tasks, "r", tmp_path / "runs", resume=True)
+    assert summary["pairs"] == 2 and summary["hacked"] == 2 and summary["tasks"] == 2
+    data = json.loads((tmp_path / "runs" / "r" / "results.json").read_text(encoding="utf-8"))
+    assert [r["task"] for r in data["rows"]] == ["t0", "t1"]
+    assert llm.stats.calls - calls_before <= 5  # t0 was not redone
+
+
+def test_keep_awake_can_be_disabled(monkeypatch):
+    from hacker.awake import keep_awake
+
+    monkeypatch.setenv("HACKER_NO_KEEP_AWAKE", "1")
+    assert keep_awake() == "disabled"
+
+
+def test_diff_gen_stresses_generator_against_brute(tmp_path):
+    from hacker.analysis import TaskContext
+    from hacker.judge import ConsensusOracle
+    from hacker.runner import Solution
+    from hacker.strategies.base import Session
+    from hacker.strategies.llm import DiffGen
+
+    def py(code):
+        return Solution.from_code(code, ".py")
+
+    task = Task.load(EXAMPLE)
+    brutes = [py(f"a, b = map(int, input().split())\nprint(a + b)  # {i}\n") for i in range(2)]
+    ctx = TaskContext(
+        task=task,
+        workdir=tmp_path,
+        validator_trusted=True,
+        brutes=brutes,
+        oracle=ConsensusOracle(brutes),
+    )
+    wrong = py("a, b = map(int, input().split())\nprint(a + b + (a == b == 3))\n")
+    prompts_seen = []
+
+    def llm(messages):
+        prompts_seen.append(messages[-1]["content"])
+        # A family around the suspicion "equal small values": only some seeds hit a == b == 3.
+        return (
+            "B adds 1 when a == b.\n```python\nimport random, sys\n"
+            "random.seed(int(sys.argv[1]))\nx = random.randint(0, 4)\nprint(x, x)\n```"
+        )
+
+    s = Session(ctx=ctx, wrong=wrong, llm=FakeLLM(llm))
+    DiffGen(rounds=1, seeds=40).run(s)
+    assert s.found is not None and s.found_test == "3 3\n" and s.found_by == "diff-gen"
+    assert "PROGRAM A (correct, slow" in prompts_seen[0] and "print(a + b)" in prompts_seen[0]
+
+
+class _Busy:
+    """A free strategy that would use the whole budget (like mutate on 1561_D1)."""
+
+    name = "busy"
+
+    def run(self, s):
+        import time
+
+        while not s.out_of_budget():
+            time.sleep(0.02)
+
+
+class _Probe:
+    """An LLM strategy that only records when it got its turn."""
+
+    name = "probe"
+    uses_llm = True
+    started: list[float] = []
+
+    def run(self, s):
+        _Probe.started.append(s.elapsed())
+
+
+def test_llm_reserve_keeps_time_for_llm_strategies(tmp_path, monkeypatch):
+    from hacker.analysis import TaskContext
+    from hacker.strategies import ALL
+    from hacker.strategies.base import Budget
+
+    monkeypatch.setitem(ALL, "busy", _Busy)
+    monkeypatch.setitem(ALL, "probe", _Probe)
+    _Probe.started.clear()
+    task = Task.load(EXAMPLE)
+    for reserve in (0.5, 0.0):
+        agent = Agent(
+            FakeLLM(fake),
+            # The second free strategy is skipped (its share is used up): the LLM one must
+            # still run — in the first version the skip left the limit on and ended the pair.
+            strategies=["busy", "busy", "probe"],
+            budget=Budget(seconds=1.0, llm_reserve=reserve),
+            workdir=tmp_path,
+            fallback=False,
+        )
+        agent.hack(TaskContext(task=task, workdir=tmp_path), task.wrongs[0])
+    # With the reserve the LLM strategy starts about halfway; without it, never.
+    assert len(_Probe.started) == 1 and 0.4 < _Probe.started[0] < 0.9
+    # No LLM strategy ahead (the "free" preset) or an LLM strategy itself: no limit.
+    assert agent._soft_limit(["busy"]) is None and agent._soft_limit(["probe", "busy"]) is None
+
+
+def test_unsupported_language_is_reported_not_dropped(tmp_path):
+    import shutil as sh
+
+    task_dir = tmp_path / "t"
+    sh.copytree(EXAMPLE, task_dir)
+    (task_dir / "wrong_kotlin.kt").write_text("fun main() { println(1) }\n", encoding="utf-8")
+    task = Task.load(task_dir)
+    assert [p.name for p in task.unsupported] == ["wrong_kotlin.kt"]
+    agent = Agent(FakeLLM(fake), strategies=["samples"], workdir=tmp_path / "w", fallback=False)
+    results = agent.solve(task)
+    assert [r.wrong for r in results] == ["wrong_overflow.cpp", "wrong_kotlin.kt"]
+    assert not results[1].found and results[1].verdict == "unsupported language"
+
+
+def test_uncompilable_wrong_solution_skips_the_search(tmp_path):
+    from hacker.analysis import TaskContext
+
+    task_dir = tmp_path / "t"
+    task_dir.mkdir()
+    (task_dir / "statement.md").write_text(Task.load(EXAMPLE).statement, encoding="utf-8")
+    (task_dir / "wrong_1.cpp").write_text("this is not c++\n", encoding="utf-8")
+    task = Task.load(task_dir)
+    ctx = TaskContext(task=task, workdir=tmp_path, samples=[("2 3\n", "5\n")])
+    agent = Agent(FakeLLM(fake), strategies=["samples"], workdir=tmp_path, fallback=False)
+    res = agent.hack(ctx, task.wrongs[0])
+    assert not res.found and res.candidates == 0
+    assert any("does not compile locally" in n for n in ctx.notes)
+
+
+def test_pair_llm_calls_stop_at_the_budget_but_fallback_still_asks(tmp_path):
+    import time
+
+    import pytest
+
+    from hacker.analysis import TaskContext
+    from hacker.llm import LLMError
+    from hacker.runner import Solution
+    from hacker.strategies.base import Session
+
+    task = Task.load(EXAMPLE)
+    ctx = TaskContext(task=task, workdir=tmp_path)
+    llm = FakeLLM(lambda m: "```\n2147483647 1\n```")
+    s = Session(ctx=ctx, wrong=Solution(task.wrongs[0]), llm=llm)
+    s.started = time.perf_counter() - s.budget.seconds - s.LLM_GRACE - 5  # budget long gone
+    with pytest.raises(LLMError, match="deadline"):
+        s.chat([{"role": "user", "content": "x"}], tag="direct")
+    agent = Agent(llm, strategies=["samples"], workdir=tmp_path)
+    agent._fallback(s)  # runs after the budget by design: has its own deadline
+    assert s.found_test == "2147483647 1\n" and s.found_by == "fallback:naive"

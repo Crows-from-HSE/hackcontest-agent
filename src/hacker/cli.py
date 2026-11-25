@@ -1,9 +1,12 @@
 """Command-line entry point.
 
-hacker check TEST --reference REF --wrong WRONG [--validator V]   judge one ready test
-hacker solve TASK_DIR [--out answers]                             hack all wrong_* of a task
-hacker eval TASKS_ROOT --name NAME [--strategies a,b] [--limit N] offline metric
-hacker fetch-cc --split valid --out data/cc                       build CodeContests set
+hacker solve TASKS [--out answers] [--task-parallel N] [--resume]  contest: tests for every pair
+hacker import SRC --out contest                                    organizers' files → task folders
+hacker eval TASKS_ROOT --name NAME [--strategies a,b] [--limit N]  offline metric
+hacker report RUN [RUN ...]                                        compare eval runs
+hacker progress [--watch S] [--active]                             progress of eval runs
+hacker check TEST --reference REF --wrong WRONG [--validator V]    judge one ready test
+hacker fetch-cc --split valid --out data/cc                        build CodeContests set
 """
 
 from __future__ import annotations
@@ -32,7 +35,9 @@ def _agent(args: argparse.Namespace):
     from hacker.strategies.base import Budget
 
     strategies = resolve_strategies(args.strategies)
-    budget = Budget(llm_calls=args.llm_budget, seconds=args.time_budget)
+    budget = Budget(
+        llm_calls=args.llm_budget, seconds=args.time_budget, llm_reserve=args.llm_reserve
+    )
     return Agent(
         LLM.from_env(),
         strategies=strategies,
@@ -46,13 +51,23 @@ def _agent(args: argparse.Namespace):
 
 
 def _cmd_solve(args: argparse.Namespace) -> None:
+    from hacker.contest import format_summary, solve_all
     from hacker.task import load_tasks
 
+    tasks = load_tasks(args.task)
+    if args.only:
+        tasks = [t for t in tasks if t.name in set(args.only.split(","))]
     agent = _agent(args)
-    for task in load_tasks(args.task):
-        results = agent.solve(task, out_dir=Path(args.out))
-        hacked = sum(r.found for r in results)
-        print(f"{task.name}: {hacked}/{len(results)} hacked → {args.out}/{task.name}/")
+    summary = solve_all(
+        agent,
+        tasks,
+        Path(args.out),
+        task_parallel=args.task_parallel,
+        resume=args.resume,
+        deadline=args.deadline * 60 if args.deadline else None,
+    )
+    print("\n" + format_summary(summary))
+    print(f"\nsummary: {Path(args.out) / 'summary.json'}")
     print(json.dumps(agent.llm.stats.as_dict()))
 
 
@@ -72,6 +87,7 @@ def _cmd_eval(args: argparse.Namespace) -> None:
         Path(args.out),
         task_parallel=args.task_parallel,
         deadline=args.deadline * 60 if args.deadline else None,
+        resume=args.resume,
     )
     print(json.dumps(summary, indent=2, ensure_ascii=False))
     print("\nСтрока для experiments/LOG.md:\n" + log_row(summary))
@@ -85,6 +101,8 @@ def _cmd_import(args: argparse.Namespace) -> None:
         t = Task.load(d)
         tl = t.meta.get("time_limit", "? (default 2 s, check meta.json)")
         print(f"{d}: {len(t.wrongs)} solutions, time limit {tl}")
+        for p in t.unsupported:
+            print(f"  WARNING: {p.name}: language not supported, this pair cannot be hacked")
 
 
 def _cmd_report(args: argparse.Namespace) -> None:
@@ -123,7 +141,13 @@ def _agent_args(p: argparse.ArgumentParser) -> None:
         help='comma-separated or a preset: "free" (no LLM per pair), "default"',
     )
     p.add_argument("--llm-budget", type=int, default=12, help="LLM calls per pair")
-    p.add_argument("--time-budget", type=float, default=600.0, help="seconds per pair")
+    p.add_argument("--time-budget", type=float, default=300.0, help="seconds per pair")
+    p.add_argument(
+        "--llm-reserve",
+        type=float,
+        default=0.4,
+        help="share of --time-budget kept for LLM strategies (0: free ones may use it all)",
+    )
     p.add_argument(
         "--use-reference",
         action="store_true",
@@ -158,6 +182,16 @@ def main(argv: list[str] | None = None) -> None:
     solve = sub.add_parser("solve", help="find counter-tests for every wrong solution of a task")
     solve.add_argument("task", type=Path, help="task folder or folder of tasks")
     solve.add_argument("--out", default="answers")
+    solve.add_argument("--only", help="comma-separated task names")
+    solve.add_argument("--task-parallel", type=int, default=1, help="tasks solved at once")
+    solve.add_argument(
+        "--resume",
+        action="store_true",
+        help="skip tasks that already have <out>/<task>/report.json (after a crash or reboot)",
+    )
+    solve.add_argument(
+        "--deadline", type=float, default=0, help="minutes: do not start tasks after this"
+    )
     _agent_args(solve)
     solve.set_defaults(func=_cmd_solve)
 
@@ -170,6 +204,11 @@ def main(argv: list[str] | None = None) -> None:
     ev.add_argument("--task-parallel", type=int, default=1, help="tasks evaluated at once")
     ev.add_argument(
         "--deadline", type=float, default=0, help="minutes: do not start tasks after this"
+    )
+    ev.add_argument(
+        "--resume",
+        action="store_true",
+        help="continue an interrupted run: keep tasks already in results.json",
     )
     _agent_args(ev)
     ev.set_defaults(func=_cmd_eval)
@@ -200,6 +239,10 @@ def main(argv: list[str] | None = None) -> None:
     from hacker.runner import install_signal_handlers
 
     install_signal_handlers()
+    if args.cmd in ("eval", "solve"):
+        from hacker.awake import keep_awake
+
+        print(f"keep-awake: {keep_awake()}", flush=True)
     args.func(args)
 
 

@@ -32,7 +32,7 @@ from hacker.judge import (
     tokens_equal,
 )
 from hacker.llm import LLM, extract_code, extract_json
-from hacker.runner import Solution, Verdict
+from hacker.runner import CachedSolution, RunCache, Solution, Verdict
 from hacker.task import Task, allows_any_answer
 
 GEN_PROFILES = ("tiny", "small", "edge", "max")
@@ -158,22 +158,25 @@ class TaskContext:
     checker: Checker = tokens_equal
     answer_unique: bool = True
     notes: list[str] = field(default_factory=list)
+    # Shared by the 5 pairs of the task: deterministic runs, and tests that hacked a sibling.
+    run_cache: RunCache = field(default_factory=RunCache)
+    shared_hacks: list[str] = field(default_factory=list)
 
     def validate(self, test: str) -> bool:
         if self.validator is None:
             return True
-        return self.validator.run(test, 10.0).ok
+        return self.run_cache.run(self.validator, test, 20.0).ok
 
     def validation_error(self, test: str) -> str:
         if self.validator is None:
             return ""
-        res = self.validator.run(test, 10.0)
+        res = self.run_cache.run(self.validator, test, 20.0)
         return "" if res.ok else (res.stderr.strip()[-300:] or f"exit code {res.returncode}")
 
     def generate(self, seed: int, profile: str) -> str | None:
         if self.generator is None or (self.gen_profiles and profile not in self.gen_profiles):
             return None
-        res = self.generator.run("", 10.0, args=[str(seed), profile])
+        res = self.run_cache.run(self.generator, "", 20.0, (str(seed), profile))
         if not res.ok or not res.stdout.strip():
             return None
         return normalize_test(res.stdout)
@@ -399,7 +402,9 @@ class Analyzer:
 
     def build_oracle(self, ctx: TaskContext) -> None:
         if self.use_reference and ctx.task.reference is not None:
-            ctx.oracle = Solution(ctx.task.reference, name="reference")
+            ctx.oracle = CachedSolution(
+                Solution(ctx.task.reference, name="reference"), ctx.run_cache
+            )
             ctx.oracle_is_reference = True
             return
         if not ctx.answer_unique and ctx.checker is tokens_equal:
@@ -412,7 +417,8 @@ class Analyzer:
             if sol is not None:
                 ctx.brutes.append(sol)
         if ctx.brutes:
-            ctx.oracle = ConsensusOracle(ctx.brutes, ctx.checker)
+            cached = [CachedSolution(b, ctx.run_cache) for b in ctx.brutes]
+            ctx.oracle = ConsensusOracle(cached, ctx.checker)
         else:
             ctx.notes.append("no brute force passes the samples: only RE/TL can be proven")
 

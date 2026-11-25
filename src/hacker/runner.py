@@ -5,7 +5,9 @@ Hardening (see research/judge-pitfalls.md):
 - compilation has its own timeout, failures → CE;
 - each run lives in its own process group, which is killed as a whole on timeout;
 - stdout/stderr are decoded as UTF-8 with replacement, so garbage bytes never crash us;
-- `bits/stdc++.h` is shimmed for compilers that lack it (Apple clang).
+- `bits/stdc++.h` is shimmed for compilers that lack it (Apple clang);
+- C++ that does not build as C++17 is retried as GNU C++20 (C: C11 → GNU C11);
+- Java: `javac`, run with a 64 MB stack like Codeforces.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from __future__ import annotations
 import atexit
 import hashlib
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -34,6 +37,12 @@ except ImportError:
 CXX = os.environ.get("HACKER_CXX", "g++")
 CXXFLAGS = os.environ.get("HACKER_CXXFLAGS", "-O2 -std=c++17").split()
 CC = os.environ.get("HACKER_CC", "gcc")
+# Retried when the default standard fails: wrong solutions may use C++20 or GNU extensions.
+CXX_FALLBACK_STD = os.environ.get("HACKER_CXX_FALLBACK_STD", "-std=gnu++20")
+JAVAC = os.environ.get("HACKER_JAVAC", "javac")
+JAVA = os.environ.get("HACKER_JAVA", "java")
+# Codeforces runs Java with a 64 MB stack: deep recursion must not crash only locally.
+JAVA_FLAGS = os.environ.get("HACKER_JAVA_FLAGS", "-Xss64m -XX:+UseSerialGC").split()
 PYTHON = os.environ.get("HACKER_PYTHON", sys.executable)
 COMPILE_TIMEOUT = 60.0
 OUTPUT_LIMIT = 64 * 1024 * 1024
@@ -43,6 +52,14 @@ IS_WINDOWS = sys.platform == "win32"
 EXE_SUFFIX = ".exe" if IS_WINDOWS else ""
 # Windows: do not flash console windows for compiler/solution subprocesses.
 CREATE_NO_WINDOW = 0x08000000 if IS_WINDOWS else 0
+if IS_WINDOWS:
+    # Wrong solutions crash on purpose (that is the whole point): suppress the
+    # "program has stopped working" WER dialogs for this process tree.
+    import ctypes
+
+    ctypes.windll.kernel32.SetErrorMode(
+        0x0001 | 0x0002 | 0x8000  # SEM_NOGPFAULTERRORBOX и др.: без WER-диалогов крашей
+    )
 # Child processes always talk UTF-8 (Windows consoles default to cp1251/cp866 otherwise and a
 # Python solution printing non-ASCII would crash with UnicodeEncodeError → false RE).
 CHILD_ENV = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
@@ -112,7 +129,32 @@ LANGS = {
     ".cc": "cpp",
     ".cxx": "cpp",
     ".c": "c",
+    ".java": "java",
 }
+# Source files we recognize but cannot run: reported instead of silently dropped.
+OTHER_CODE_SUFFIXES = (
+    ".kt",
+    ".go",
+    ".rs",
+    ".cs",
+    ".js",
+    ".ts",
+    ".rb",
+    ".pas",
+    ".dpr",
+    ".scala",
+    ".hs",
+    ".php",
+    ".swift",
+    ".d",
+    ".pl",
+    ".lua",
+    ".dart",
+    ".ml",
+    ".fs",
+    ".r",
+    ".jl",
+)
 
 
 def detect_lang(path: Path) -> str:
@@ -199,17 +241,18 @@ def install_signal_handlers() -> None:
             pass
 
 
-def _wrap_limits(cmd: list[str], time_limit: float) -> list[str]:
+def _wrap_limits(cmd: list[str], time_limit: float, limit_memory: bool = True) -> list[str]:
     """Run through `sh` with ulimits: the kernel kills a runaway process even if we die.
 
     CPU limit = 2×TL + 5 s, so it never fires before our own wall-clock timeout.
     (A shell wrapper instead of preexec_fn: preexec_fn is unsafe with threads.)
+    `limit_memory=False` for the JVM: it reserves far more address space than it uses.
     """
     if IS_WINDOWS:  # no sh/ulimit: rely on the wall-clock timeout and taskkill /T
         return cmd
     cpu = int(time_limit * 2) + 5
     limits = f"ulimit -t {cpu}"
-    if sys.platform.startswith("linux"):
+    if limit_memory and sys.platform.startswith("linux"):
         limits += f"; ulimit -v {MEMORY_LIMIT_MB * 1024} 2>/dev/null"
     return ["/bin/sh", "-c", f'{limits}; exec "$@"', "sh", *cmd]
 
@@ -236,6 +279,7 @@ def run_command(
     time_limit: float,
     cwd: Path | None = None,
     output_limit: int = OUTPUT_LIMIT,
+    limit_memory: bool = True,
 ) -> RunResult:
     """Run `cmd` feeding `stdin`; never raises on solution misbehaviour.
 
@@ -259,7 +303,7 @@ def run_command(
                 else {"start_new_session": True}
             )
             proc = subprocess.Popen(
-                _wrap_limits(cmd, time_limit),
+                _wrap_limits(cmd, time_limit, limit_memory),
                 stdin=fin,
                 stdout=fout,
                 stderr=ferr,
@@ -330,6 +374,10 @@ class Solution:
         if binary.exists():
             self._cmd = [str(binary)]
             return True
+        failed = CACHE_DIR / "bin" / f"{digest}.ce"
+        if failed.exists():  # a compiler error is deterministic: 5 pairs × peers would repeat it
+            self.compile_error = failed.read_text(encoding="utf-8", errors="replace")
+            return False
         binary.parent.mkdir(parents=True, exist_ok=True)
         # MinGW appends .exe to an output name without it, so the temp name carries it too.
         tmp = binary.parent / f"{digest}.tmp{os.getpid()}-{threading.get_ident()}{EXE_SUFFIX}"
@@ -349,7 +397,9 @@ class Solution:
             self.compile_error = f"compiler not available: {e}"
             return False
         if proc.returncode != 0:
-            self.compile_error = proc.stderr
+            self.compile_error = proc.stderr or f"compiler exit code {proc.returncode}"
+            tmp.unlink(missing_ok=True)
+            failed.write_text(self.compile_error, encoding="utf-8")
             return False
         try:
             os.replace(tmp, binary)
@@ -372,20 +422,194 @@ class Solution:
             flags = [CXX, *CXXFLAGS]
             if _needs_shim():
                 flags += ["-I", str(_shim_dir())]
-            return self._compile(flags)
+            return self._compile_with_fallback(flags, CXX_FALLBACK_STD)
         if self.lang == "c":
-            return self._compile([CC, "-O2", "-std=c11"], libs=("-lm",))
+            return self._compile_with_fallback([CC, "-O2", "-std=c11"], "-std=gnu11", ("-lm",))
+        if self.lang == "java":
+            return self._build_java()
         raise ValueError(f"Unsupported language: {self.lang}")
+
+    def _compile_with_fallback(
+        self, flags: list[str], fallback_std: str, libs: tuple[str, ...] = ()
+    ) -> bool:
+        """Default standard first (what the measurements ran with), then the fallback one:
+        a wrong solution written for C++20 or with GNU extensions must still be hackable."""
+        if self._compile(flags, libs):
+            return True
+        first_error = self.compile_error or ""
+        if (
+            not fallback_std
+            or fallback_std in flags
+            or first_error.startswith(("compilation timed out", "compiler not available"))
+        ):
+            return False
+        retry = [f for f in flags if not f.startswith("-std=")] + [fallback_std]
+        self.compile_error = None
+        if self._compile(retry, libs):
+            return True
+        self.compile_error = first_error  # the default standard's message is the readable one
+        return False
+
+    def _build_java(self) -> bool:
+        """javac into a cached class dir; the entry point is the class with main(String[])."""
+        source = self.source.read_text(encoding="utf-8", errors="replace")
+        digest = hashlib.sha256(self.source.read_bytes() + JAVAC.encode()).hexdigest()[:20]
+        root = CACHE_DIR / "java"
+        out = root / digest
+        if (out / "main.txt").exists():
+            main = (out / "main.txt").read_text(encoding="utf-8").strip()
+            self._cmd = [JAVA, *JAVA_FLAGS, "-cp", str(out), main]
+            return True
+        failed = root / f"{digest}.ce"
+        if failed.exists():
+            self.compile_error = failed.read_text(encoding="utf-8", errors="replace")
+            return False
+        tmp = root / f"{digest}.tmp{os.getpid()}-{threading.get_ident()}"
+        shutil.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir(parents=True)
+        public = _JAVA_PUBLIC_CLASS.search(_JAVA_COMMENTS.sub(" ", source))
+        # javac wants a public class in a file of the same name; otherwise any name works.
+        src = tmp / f"{public.group(1) if public else 'Main'}.java"
+        src.write_text(source, encoding="utf-8")
+        error: str | None = None
+        try:
+            proc = subprocess.run(
+                [JAVAC, "-encoding", "UTF-8", "-nowarn", "-d", str(tmp), str(src)],
+                capture_output=True,
+                text=True,
+                creationflags=CREATE_NO_WINDOW,
+                errors="replace",
+                timeout=COMPILE_TIMEOUT,
+            )
+        except subprocess.TimeoutExpired:
+            self.compile_error = "compilation timed out"
+        except OSError as e:
+            self.compile_error = f"compiler not available: {e}"
+        else:
+            if proc.returncode != 0:
+                error = proc.stderr or f"javac exit code {proc.returncode}"
+            else:
+                main = _java_entry(tmp, public.group(1) if public else None)
+                if main is None:
+                    error = "no class with public static void main(String[] args)"
+        if self.compile_error is not None or error is not None:
+            shutil.rmtree(tmp, ignore_errors=True)
+            if error is not None:  # deterministic: remember it, like _compile
+                self.compile_error = error
+                failed.write_text(error, encoding="utf-8")
+            return False
+        (tmp / "main.txt").write_text(main, encoding="utf-8")
+        try:
+            os.replace(tmp, out)
+        except OSError:  # another thread built it first
+            shutil.rmtree(tmp, ignore_errors=True)
+            if not (out / "main.txt").exists():
+                raise
+        self._cmd = [JAVA, *JAVA_FLAGS, "-cp", str(out), main]
+        return True
 
     def run(self, stdin: str, time_limit: float, args: list[str] | None = None) -> RunResult:
         if not self.build():
             return RunResult(Verdict.CE, stderr=self.compile_error or "")
         assert self._cmd is not None
-        return run_command([*self._cmd, *(args or [])], stdin, time_limit)
+        return run_command(
+            [*self._cmd, *(args or [])], stdin, time_limit, limit_memory=self.lang != "java"
+        )
 
     def cleanup(self) -> None:
         """Kept for backwards compatibility: binaries live in the shared cache."""
 
 
+_JAVA_COMMENTS = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
+_JAVA_PUBLIC_CLASS = re.compile(
+    r"\bpublic\s+(?:(?:final|abstract|strictfp)\s+)*class\s+([A-Za-z_$][\w$]*)"
+)
+_JAVA_MAIN_DESCRIPTOR = b"([Ljava/lang/String;)V"
+
+
+def _java_entry(classes: Path, public: str | None) -> str | None:
+    """Top-level class whose bytecode declares main(String[]): the public one if it does."""
+    names = []
+    for f in sorted(classes.rglob("*.class")):
+        rel = f.relative_to(classes).with_suffix("")
+        if "$" in rel.name:
+            continue  # nested / anonymous classes
+        data = f.read_bytes()
+        if b"main" in data and _JAVA_MAIN_DESCRIPTOR in data:
+            names.append(".".join(rel.parts))
+    if public is not None and public in names:
+        return public
+    return names[0] if names else None
+
+
 def clear_cache() -> None:
     shutil.rmtree(CACHE_DIR, ignore_errors=True)
+
+
+class RunCache:
+    """Task-wide memo of deterministic runs: oracles, validator, generator, peer solutions.
+
+    The 5 pairs of a task judge the same candidates (same stress seeds, same mutation seed),
+    so without a cache every brute force, validator and peer run repeats up to 5 times.
+    Concurrent requests for one key wait for the first (the pairs run in lockstep).
+    The solution under attack is never cached: its TL/RE confirmations need fresh runs.
+    """
+
+    def __init__(self, max_items: int = 50_000, max_stdout: int = 1 << 20):
+        self._done: dict[tuple, RunResult] = {}
+        self._inflight: dict[tuple, threading.Event] = {}
+        self._lock = threading.Lock()
+        self.max_items = max_items
+        self.max_stdout = max_stdout
+        self.hits = 0
+        self.misses = 0
+
+    def run(self, sol: Solution, stdin: str, time_limit: float, args: tuple = ()) -> RunResult:
+        key = (str(sol.source), hash(stdin), len(stdin), round(time_limit, 3), tuple(args))
+        with self._lock:
+            done = self._done.get(key)
+            if done is not None:
+                self.hits += 1
+                return done
+            event = self._inflight.get(key)
+            owner = event is None
+            if owner:
+                event = self._inflight[key] = threading.Event()
+        if not owner:
+            event.wait()
+            with self._lock:
+                done = self._done.get(key)
+                if done is not None:
+                    self.hits += 1
+                    return done
+            return sol.run(stdin, time_limit, args=list(args) or None)  # owner did not store it
+        try:
+            res = sol.run(stdin, time_limit, args=list(args) or None)
+            with self._lock:
+                self.misses += 1
+                if len(res.stdout) <= self.max_stdout:
+                    if len(self._done) >= self.max_items:
+                        self._done.clear()
+                    self._done[key] = res
+            return res
+        finally:
+            with self._lock:
+                self._inflight.pop(key, None)
+            event.set()
+
+
+class CachedSolution:
+    """A Solution whose runs go through a RunCache (same interface as Solution)."""
+
+    def __init__(self, sol: Solution, cache: RunCache):
+        self.sol = sol
+        self.cache = cache
+        self.name = sol.name
+        self.source = sol.source
+        self.lang = sol.lang
+
+    def build(self) -> bool:
+        return self.sol.build()
+
+    def run(self, stdin: str, time_limit: float, args: list[str] | None = None) -> RunResult:
+        return self.cache.run(self.sol, stdin, time_limit, tuple(args or ()))
