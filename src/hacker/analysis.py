@@ -473,8 +473,18 @@ class Analyzer:
                     )
             return "ok", None
 
+        prompt = prompts.CHECKER.format(statement=ctx.task.statement)
+        if ctx.task.reference is not None:
+            # The exact rules of the process (how a move, a key, a cost works) are in the
+            # author's code: models got them wrong three times on task 3 (27.11).
+            ref = ctx.task.reference.read_text(encoding="utf-8", errors="replace")[:12000]
+            prompt += (
+                "\n\nThe author's correct solution, for the exact rules of the process (it "
+                "prints ONE of the correct outputs; other outputs may be correct too):\n"
+                f"```\n{ref}\n```"
+            )
         code, _ = self.refine(
-            prompts.CHECKER.format(statement=ctx.task.statement),
+            prompt,
             "checker",
             check,
             attempts,
