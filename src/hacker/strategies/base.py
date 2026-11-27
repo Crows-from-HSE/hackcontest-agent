@@ -256,13 +256,20 @@ class Session:
     # 4 s there). Not provable locally, but a better fallback guess than none.
     SLOW_SHARE = 0.1  # of the time limit
     SLOW_RATIO = 20.0  # times the reference
+    NEAR_SHARE = 0.5
+    NEAR_RATIO = 3.0
 
     def _remember_slow(self, test: str, res: JudgeResult) -> None:
         w, r = res.wrong, res.ref
         if not self.ctx.oracle_is_reference or w is None or r is None or not (w.ok and r.ok):
             return
         tl = self.ctx.task.time_limit
-        if w.time < self.SLOW_SHARE * tl or w.time < self.SLOW_RATIO * max(r.time, 0.01):
+        ratio = w.time / max(r.time, 0.01)
+        far = w.time >= self.SLOW_SHARE * tl and ratio >= self.SLOW_RATIO
+        # Close to the limit and clearly slower than the reference: a slower judge may time
+        # out (27.11, wrong_3-2: 0.40 s vs 0.10 s at TL 0.5 s on long common prefixes).
+        near = w.time >= self.NEAR_SHARE * tl and ratio >= self.NEAR_RATIO
+        if not (far or near):
             return
         why = f"slow: {w.time:.2f} s vs reference {r.time:.2f} s (TL {tl:g} s)"
         self.suspects.append((2, -round(w.time * 1000), test, why))  # slowest first

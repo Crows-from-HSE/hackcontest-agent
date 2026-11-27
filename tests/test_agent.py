@@ -1076,3 +1076,11 @@ def test_stress_more_uses_max_inputs_when_the_reference_is_the_oracle(tmp_path):
     s.ctx.generate = lambda seed, profile: f"{profile}{seed}\n"
     StressMore(profiles=("small",)).run(s)
     assert s.found is not None and s.found_by == "stress-more:max"
+
+
+def test_close_to_the_limit_and_slower_than_the_reference_is_a_suspect(tmp_path):
+    slow = "import time\nx = input()\ntime.sleep(0.6)\nprint(x)\n"
+    s = _ref_session(tmp_path, slow, time_limit=1.0)
+    s.SLOW_RATIO = 1000.0  # only the "near the limit" rule can fire
+    res = s.check("7\n", "max")
+    assert not res.is_counter_test and s.best_suspect()[1].startswith("slow: ")
