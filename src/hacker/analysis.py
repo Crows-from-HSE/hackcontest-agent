@@ -265,7 +265,19 @@ def run_program(code: str, name: str, timeout: float = 20.0) -> str | None:
     res = Solution.from_code(code, ".py", name=name).run("", timeout)
     if not res.ok or not res.stdout.strip():
         return None
-    return normalize_test(res.stdout)
+    return normalize_test(strip_prose(res.stdout))
+
+
+def strip_prose(text: str) -> str:
+    """Drop debug sentences a test program printed before or after the input
+    (27.11, wrong_3-4: "Collision found: 'aea' and 'ian' both hash to 20663" made the
+    hash-collision test invalid)."""
+    lines = text.strip("\n").split("\n")
+    while lines and lines[0].strip() and not _looks_like_data(lines[0]):
+        lines.pop(0)
+    while lines and lines[-1].strip() and not _looks_like_data(lines[-1]):
+        lines.pop()
+    return "\n".join(lines) + "\n" if lines else text
 
 
 class Analyzer:

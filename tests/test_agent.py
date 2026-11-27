@@ -1119,3 +1119,11 @@ def test_spec_guess_of_several_answers_is_overruled_by_the_statement(tmp_path):
     ctx = TaskContext(task=T.load(root), workdir=tmp_path)
     Analyzer(FakeLLM([spec])).build_spec(ctx)
     assert ctx.answer_unique is True and "compared exactly" in ctx.notes[-1]
+
+
+def test_debug_sentences_around_a_generated_test_are_dropped():
+    from hacker.analysis import strip_prose
+
+    out = "Collision found: 'aea' and 'ian' both hash to 20663\n2\naeax\niany\n2\n1 2\n"
+    assert strip_prose(out) == "2\naeax\niany\n2\n1 2\n"
+    assert strip_prose("3\nhello world\n") == "3\nhello world\n"  # data stays
