@@ -360,3 +360,59 @@ def test_two_ledgers_on_one_file_do_not_lose_uploads(tmp_path):
     merged = Ledger(tmp_path / "submitted.json")
     assert merged.sent("1-1", "x") and merged.sent("2-1", "y")
     assert (merged.uploads, merged.bytes) == (2, 30)
+
+
+def test_a_found_test_is_uploaded_at_once_not_after_the_task(tmp_path):
+    import types
+
+    from hacker.online import Target, UploadLimits, run_rounds
+    from hacker.task import Task
+
+    root = tmp_path / "tasks" / "5"
+    root.mkdir(parents=True)
+    (root / "statement.md").write_text("x\n", encoding="utf-8")
+    for p in ("5-1", "5-2"):
+        (root / f"wrong_{p}.py").write_text("print(0)\n", encoding="utf-8")
+    task = Task.load(root)
+    targets = [Target.from_api(_row(p)) for p in ("5-1", "5-2")]
+    uploads = []
+
+    class Api:
+        def progress(self):
+            return {"pending_submissions": [], "results": {"5-1": [], "5-2": []}}
+
+        def submit(self, name, body, key):
+            with ZipFile(io.BytesIO(body)) as files:
+                uploads.append(files.namelist())
+            return {"submission_id": str(len(uploads))}
+
+    class Agent:
+        rejected = {}
+
+        def __init__(self):
+            self.analyzer = types.SimpleNamespace(judge_accepted={})
+
+        def solve(self, task, out_dir=None, only=None):
+            first = types.SimpleNamespace(wrong="wrong_5-1.py", test="7\n", verified=True)
+            self.on_pair(task, first)
+            assert uploads == [["5-1.in"]]  # before the task is over
+            d = out_dir / task.name
+            d.mkdir(parents=True, exist_ok=True)
+            results = []
+            for w, t in (("wrong_5-1.py", "7\n"), ("wrong_5-2.py", "8\n")):
+                (d / f"{w[:-3]}.txt").write_text(t, encoding="utf-8")
+                results.append({"wrong": w, "found": True, "verified": True})
+            (d / "report.json").write_text(json.dumps({"results": results}), encoding="utf-8")
+            return [types.SimpleNamespace(as_dict=lambda r=r: r) for r in results]
+
+    run_rounds(
+        Api(),
+        [task],
+        targets,
+        UploadLimits.from_api(LIMITS),
+        tmp_path,
+        lambda rnd: Agent(),
+        rounds=1,
+        log=lambda *_: None,
+    )
+    assert uploads == [["5-1.in"], ["5-2.in"]]  # 5-1 is not sent twice

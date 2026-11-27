@@ -255,3 +255,12 @@ def test_cpp_fallback_adds_common_includes(tmp_path, monkeypatch):
     assert runner.Solution(src).build()
     assert "-include" not in seen[0]
     assert seen[1][-7:] == [runner.CXX_FALLBACK_STD, *runner.CXX_FALLBACK_INCLUDES]
+
+
+def test_python_solutions_read_numbers_longer_than_4300_digits(tmp_path):
+    from hacker.runner import Solution
+
+    # 27.11, wrong_9-3: Python 3.11+ raised ValueError locally, the judge has no such limit
+    sol = Solution.from_code("print(len(str(int(input()))))\n", ".py", name="big.py")
+    res = sol.run("7" * 5000 + "\n", 10.0)
+    assert res.ok and res.stdout.strip() == "5000"

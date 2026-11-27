@@ -65,7 +65,14 @@ if IS_WINDOWS:
     )
 # Child processes always talk UTF-8 (Windows consoles default to cp1251/cp866 otherwise and a
 # Python solution printing non-ASCII would crash with UnicodeEncodeError → false RE).
-CHILD_ENV = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+# PYTHONINTMAXSTRDIGITS=0: Python 3.11+ refuses int() of strings over 4300 digits, the contest
+# judge does not (27.11, wrong_9-3: a local "RE" on 5000-digit numbers, NOT_HACKED there).
+CHILD_ENV = {
+    **os.environ,
+    "PYTHONIOENCODING": "utf-8",
+    "PYTHONUTF8": "1",
+    "PYTHONINTMAXSTRDIGITS": "0",
+}
 
 SHIM_HEADER = """#pragma once
 #include <algorithm>
