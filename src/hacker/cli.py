@@ -110,7 +110,9 @@ def _cmd_contest(args: argparse.Namespace) -> None:
             deadline=args.deadline * 60 if args.deadline else None,
         )
         print("\n" + format_summary(summary))
-        archives = pack_answers(catalogue, summary, answers, run, limits)
+        archives = pack_answers(
+            catalogue, summary, answers, run, limits, verified_only=args.verified_only
+        )
         submit_answers(api, archives, run, limits.interval, args.dry_run)
     except (ContestError, OSError, ValueError, KeyError, TypeError) as exc:
         raise SystemExit(f"hacker contest: {exc}") from exc
@@ -215,21 +217,22 @@ def _agent_args(p: argparse.ArgumentParser, online: bool = False) -> None:
         help="share of --time-budget kept for LLM strategies (0: free ones may use it all)",
     )
     p.add_argument(
-        "--workdir", default=None if online else ".cache/work",
+        "--workdir",
+        default=None if online else ".cache/work",
         help="generated validators/brutes/gens",
     )
     p.add_argument("--no-peers", action="store_true", help="ablation: no PeerOracle")
-    if not online:
+    if not online:  # `hacker contest` always uses the author solution it downloads
         p.add_argument(
             "--use-reference",
             action="store_true",
             help="let the agent use ref.* as oracle (default: contest-like, no reference)",
         )
-        p.add_argument(
-            "--no-fallback",
-            action="store_true",
-            help="leave a pair empty instead of submitting an unverified best guess",
-        )
+    p.add_argument(
+        "--no-fallback",
+        action="store_true",
+        help="leave a pair empty instead of submitting an unverified best guess",
+    )
     p.add_argument(
         "--peer-fallback",
         action="store_true",
@@ -272,9 +275,14 @@ def main(argv: list[str] | None = None) -> None:
     contest = sub.add_parser("contest", help="download, solve, pack and submit contest tests")
     contest.add_argument("--out", type=Path, default=Path("data/contest"))
     contest.add_argument("--dry-run", action="store_true", help="prepare files without uploading")
+    contest.add_argument(
+        "--verified-only",
+        action="store_true",
+        help="do not upload fallback guesses (they cost nothing on this judge)",
+    )
     _solve_args(contest)
     _agent_args(contest, online=True)
-    contest.set_defaults(func=_cmd_contest, use_reference=True, no_fallback=True)
+    contest.set_defaults(func=_cmd_contest, use_reference=True)
 
     ev = sub.add_parser("eval", help="offline metric on a task set")
     ev.add_argument("tasks", type=Path)

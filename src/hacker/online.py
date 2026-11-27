@@ -20,6 +20,10 @@ from hacker.contest_api import ContestAPI, ContestError
 from hacker.task import SOURCE_SUFFIXES, Task
 
 
+class UnsupportedLanguage(ContestError):
+    """A pair in a language the local runner cannot build: skipped, not fatal."""
+
+
 @dataclass(frozen=True)
 class Target:
     group: str
@@ -45,7 +49,7 @@ class Target:
         if re.fullmatch(r"cpp[0-9]*", language):
             suffix = ".cpp"
         if suffix is None:
-            raise ContestError(f"{pair}: unsupported judge language {language!r}")
+            raise UnsupportedLanguage(f"{pair}: unsupported judge language {language!r}")
         time_limit, input_limit = float(row["time_limit_seconds"]), int(row["input_limit_bytes"])
         if not math.isfinite(time_limit) or time_limit <= 0 or input_limit <= 0:
             raise ContestError(f"{pair}: invalid runner limits")
@@ -66,9 +70,10 @@ class UploadLimits:
 
     @classmethod
     def from_api(cls, raw: dict) -> UploadLimits:
-        counts = [int(raw[key]) for key in (
-            "archive_files", "input_bytes", "uncompressed_bytes", "upload_bytes"
-        )]
+        counts = [
+            int(raw[key])
+            for key in ("archive_files", "input_bytes", "uncompressed_bytes", "upload_bytes")
+        ]
         interval = float(raw["min_submit_interval_seconds"])
         if min(counts) <= 0 or not math.isfinite(interval) or interval < 0:
             raise ContestError("Invalid upload limits in catalogue")
@@ -77,7 +82,13 @@ class UploadLimits:
 
 def read_catalogue(api: ContestAPI, out: Path) -> tuple[list[Target], UploadLimits, Path]:
     catalogue = api.catalogue()
-    targets = sorted((Target.from_api(row) for row in catalogue["problems"]), key=lambda p: p.pair)
+    targets = []
+    for row in catalogue["problems"]:
+        try:
+            targets.append(Target.from_api(row))
+        except UnsupportedLanguage as exc:  # one pair lost, not the whole contest
+            print(f"WARNING: {exc}: pair skipped, it cannot be run locally", flush=True)
+    targets.sort(key=lambda p: p.pair)
     if not targets or len({target.pair for target in targets}) != len(targets):
         raise ContestError("Judge returned an empty catalogue or duplicate target IDs")
     versions = [(target.pair, target.version) for target in targets]
@@ -143,17 +154,38 @@ def download_tasks(api: ContestAPI, targets: list[Target], root: Path) -> list[T
                 suffix, source = references[group]
                 (folder / f"ref{suffix}").write_bytes(source)
             _write_json(folder / "meta.json", {"time_limit": limits.pop()})
-        tasks.append(Task.load(folder))
+        task = Task.load(folder)
+        _describe(task)
+        tasks.append(task)
     return tasks
 
 
-def _make_archives(entries: list[tuple[str, bytes]], limit: int) -> list[tuple[str, bytes]]:
+def _describe(task: Task) -> None:
+    """What the operator must check before the run: as `hacker import` prints it."""
+    from hacker.analysis import parse_samples
+
+    samples = len(parse_samples(task.statement))
+    ref = task.reference.name if task.reference is not None else "NONE"
+    print(
+        f"task {task.name}: {len(task.wrongs)} solutions, {samples} samples, "
+        f"time limit {task.time_limit:g} s, reference {ref}",
+        flush=True,
+    )
+    if task.reference is None:
+        print(f"  WARNING: task {task.name}: no reference, the oracle falls back to brute forces")
+    if not samples:
+        print(f"  WARNING: task {task.name}: no samples found in statement.md")
+
+
+def _make_archives(
+    entries: list[tuple[str, bytes]], limit: int, prefix: str = "tests"
+) -> list[tuple[str, bytes]]:
     buffer = io.BytesIO()
     write_submission_zip(buffer, entries)
     body = buffer.getvalue()
     if len(body) <= limit:
         digest = hashlib.sha256(body).hexdigest()[:16]
-        return [(f"tests-{digest}.zip", body)]
+        return [(f"{prefix}-{digest}.zip", body)]
     if len(entries) == 1:
         filename, contents = entries[0]
         if len(contents) <= limit:
@@ -161,36 +193,49 @@ def _make_archives(entries: list[tuple[str, bytes]], limit: int) -> list[tuple[s
         print(f"{filename}: exceeds judge upload limit, omitted from upload")
         return []
     mid = len(entries) // 2
-    return _make_archives(entries[:mid], limit) + _make_archives(entries[mid:], limit)
+    return _make_archives(entries[:mid], limit, prefix) + _make_archives(
+        entries[mid:], limit, prefix
+    )
 
 
 def pack_answers(
-    targets: list[Target], summary: dict, answers: Path, out: Path, limits: UploadLimits
+    targets: list[Target],
+    summary: dict,
+    answers: Path,
+    out: Path,
+    limits: UploadLimits,
+    verified_only: bool = False,
 ) -> list[tuple[str, bytes]]:
-    confirmed = {
-        (row["task"], row["wrong"]) for row in summary["rows"] if row["status"] == "verified"
-    }
+    """Archives to upload: verified tests first, then fallback guesses in their own archives.
+
+    A failed test costs nothing on this judge, so guesses are sent too (unless
+    `verified_only`), but never in the same archive as verified tests and never before them.
+    """
+    status = {(row["task"], row["wrong"]): row["status"] for row in summary["rows"]}
+    kinds = ("verified",) if verified_only else ("verified", "guess")
     archives = []
-    batch: list[tuple[str, bytes]] = []
-    size = 0
-    for target in targets:
-        if (target.group, target.source_name) not in confirmed:
-            continue
-        source = answers / target.group / f"{Path(target.source_name).stem}.txt"
-        contents = source.read_text(encoding="utf-8").encode("utf-8")
-        filename = f"{target.pair}.in"
-        (out / "inputs").mkdir(parents=True, exist_ok=True)
-        (out / "inputs" / filename).write_bytes(contents)
-        if len(contents) > min(target.input_limit, limits.input_bytes, limits.uncompressed):
-            print(f"{filename}: exceeds judge input limit, omitted from upload")
-            continue
-        if len(batch) == limits.files or size + len(contents) > limits.uncompressed:
-            archives.extend(_make_archives(batch, limits.upload))
-            batch, size = [], 0
-        batch.append((filename, contents))
-        size += len(contents)
-    if batch:
-        archives.extend(_make_archives(batch, limits.upload))
+    for kind in kinds:
+        prefix = "tests" if kind == "verified" else "guesses"
+        batch: list[tuple[str, bytes]] = []
+        size = 0
+        for target in targets:
+            if status.get((target.group, target.source_name)) != kind:
+                continue
+            source = answers / target.group / f"{Path(target.source_name).stem}.txt"
+            contents = source.read_text(encoding="utf-8").encode("utf-8")
+            filename = f"{target.pair}.in"
+            (out / "inputs").mkdir(parents=True, exist_ok=True)
+            (out / "inputs" / filename).write_bytes(contents)
+            if len(contents) > min(target.input_limit, limits.input_bytes, limits.uncompressed):
+                print(f"{filename}: exceeds judge input limit, omitted from upload")
+                continue
+            if len(batch) == limits.files or size + len(contents) > limits.uncompressed:
+                archives.extend(_make_archives(batch, limits.upload, prefix))
+                batch, size = [], 0
+            batch.append((filename, contents))
+            size += len(contents)
+        if batch:
+            archives.extend(_make_archives(batch, limits.upload, prefix))
     return archives
 
 
@@ -198,7 +243,7 @@ def submit_answers(
     api: ContestAPI, archives: list[tuple[str, bytes]], out: Path, interval: float, dry_run: bool
 ) -> None:
     if not archives:
-        print("No verified tests to submit.")
+        print("No tests to submit.")
         return
     uploads = out / "submissions"
     uploads.mkdir(parents=True, exist_ok=True)

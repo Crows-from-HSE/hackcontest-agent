@@ -151,3 +151,66 @@ def test_contest_retries_with_the_same_idempotency_key(tmp_path, judge):
     [(first, initial), (retry, repeated)] = uploads
     assert first["Idempotency-Key"] == retry["Idempotency-Key"]
     assert initial == repeated
+
+
+def _row(pair, language="python3"):
+    return {
+        "id": pair,
+        "group": pair.split("-")[0],
+        "input_filename": f"{pair}.in",
+        "input_limit_bytes": 2048,
+        "language": language,
+        "time_limit_seconds": 1,
+        "version": "v1",
+    }
+
+
+LIMITS = {
+    "archive_files": 128,
+    "input_bytes": 2048,
+    "min_submit_interval_seconds": 0,
+    "uncompressed_bytes": 4096,
+    "upload_bytes": 4096,
+}
+
+
+def test_unsupported_language_skips_only_that_pair(tmp_path, capsys):
+    from hacker.online import read_catalogue
+
+    class Api:
+        origin, token = "https://judge.example", "t"
+
+        def catalogue(self):
+            return {"problems": [_row("5-1"), _row("5-2", "kotlin")], "limits": LIMITS}
+
+    targets, _, _ = read_catalogue(Api(), tmp_path)
+    assert [t.pair for t in targets] == ["5-1"]
+    assert "5-2: unsupported judge language 'kotlin'" in capsys.readouterr().out
+
+
+def test_guesses_go_in_their_own_archives_after_verified(tmp_path):
+    from hacker.online import Target, UploadLimits, pack_answers
+
+    targets = [Target.from_api(_row(p)) for p in ("6-1", "6-2", "6-3")]
+    answers = tmp_path / "answers" / "6"
+    answers.mkdir(parents=True)
+    for p in ("6-1", "6-2"):
+        (answers / f"wrong_{p}.txt").write_text(p + "\n", encoding="utf-8")
+    summary = {
+        "rows": [
+            {"task": "6", "wrong": "wrong_6-2.py", "status": "guess"},
+            {"task": "6", "wrong": "wrong_6-1.py", "status": "verified"},
+            {"task": "6", "wrong": "wrong_6-3.py", "status": "empty"},
+        ]
+    }
+    limits = UploadLimits.from_api(LIMITS)
+
+    archives = pack_answers(targets, summary, tmp_path / "answers", tmp_path, limits)
+    assert [name.split("-")[0] for name, _ in archives] == ["tests", "guesses"]
+    with ZipFile(io.BytesIO(archives[0][1])) as files:
+        assert files.namelist() == ["6-1.in"]
+    with ZipFile(io.BytesIO(archives[1][1])) as files:
+        assert files.namelist() == ["6-2.in"]
+
+    only = pack_answers(targets, summary, tmp_path / "answers", tmp_path, limits, True)
+    assert len(only) == 1 and only[0][0].startswith("tests-")

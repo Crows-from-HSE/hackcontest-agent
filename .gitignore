@@ -6,6 +6,8 @@ venv/
 .env
 .env.*
 !.env.example
+# client.py reads the team key from .secrets/participant.token
+.secrets/
 .pytest_cache/
 .ruff_cache/
 .idea/
