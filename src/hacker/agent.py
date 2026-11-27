@@ -68,6 +68,9 @@ class Agent:
         self.parallel = parallel
         # "<task>/<wrong file>" → sha256 of tests the contest judge rejected for that pair
         self.rejected: dict[str, frozenset[str]] = {}
+        # Called with (task, result) as soon as a pair has a test: the contest uploads it
+        # at once instead of waiting for the slowest pair of the task.
+        self.on_pair = None
 
     def prepare(self, task) -> TaskContext:
         if self.order == ["naive"]:  # the baseline uses no analysis at all
@@ -142,6 +145,11 @@ class Agent:
             + (f"HACKED by {result.strategy} ({result.verdict})" if result.found else "not hacked")
             + f" — {result.candidates} candidates, {result.llm_calls} LLM calls, {result.seconds}s"
         )
+        if self.on_pair is not None and result.found:
+            try:
+                self.on_pair(ctx.task, result)
+            except Exception as e:  # noqa: BLE001 — the task upload retries it later
+                log(f"[{ctx.task.name}] {wrong_path.name}: upload failed, retried later: {e!r}")
         return result
 
     def _soft_limit(self, rest: list[str]) -> float | None:

@@ -20,7 +20,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from zipfile import BadZipFile, ZipFile
 
 from hacker.analysis import normalize_test
@@ -551,6 +551,30 @@ def run_rounds(
                 accepted[target.group].append((test, roots[target.group] / target.source_name))
         if hasattr(agent, "analyzer"):
             agent.analyzer.judge_accepted = dict(accepted)
+        by_source = {(t.group, t.source_name): t for t in targets}
+
+        def upload_pair(task: Task, res, hacked=hacked, by_source=by_source) -> None:
+            target = by_source.get((task.name, res.wrong))
+            if target is None or target.pair in hacked or res.test is None:
+                return
+            results = [{"wrong": res.wrong, "found": True, "verified": res.verified}]
+            with TemporaryDirectory() as tmp:
+                (Path(tmp) / f"{Path(res.wrong).stem}.txt").write_text(res.test, encoding="utf-8")
+                items = task_uploads(
+                    [target],
+                    results,
+                    Path(tmp),
+                    hacked,
+                    ledger,
+                    limits,
+                    verified_only,
+                    log,
+                    inputs=run / "inputs",
+                )
+            for item in items:
+                submitter.upload(item)
+
+        agent.on_pair = upload_pair
         answers = run / ("answers" if rnd == 1 else f"answers-r{rnd}")
         uploaded: set[str] = set()
 
