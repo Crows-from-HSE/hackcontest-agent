@@ -260,10 +260,15 @@ def normalize_test(text: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def run_program(code: str, name: str, timeout: float = 20.0) -> str | None:
-    """Run an LLM-written test-printing program, return its normalized stdout."""
+def run_program(
+    code: str, name: str, timeout: float = 20.0, errors: list[str] | None = None
+) -> str | None:
+    """Run an LLM-written test-printing program, return its normalized stdout. On a failure
+    the reason (traceback tail or "printed nothing") is appended to `errors`."""
     res = Solution.from_code(code, ".py", name=name).run("", timeout)
     if not res.ok or not res.stdout.strip():
+        if errors is not None:
+            errors.append(res.stderr.strip()[-600:] or f"{res.verdict}: it printed nothing")
         return None
     return normalize_test(strip_prose(res.stdout))
 
