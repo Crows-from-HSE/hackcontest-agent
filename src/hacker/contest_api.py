@@ -102,6 +102,10 @@ class ContestAPI:
     def problem(self, pair: str) -> dict:
         return self._json(f"/problems/{pair}")
 
+    def progress(self) -> dict:
+        """`results`: pair → "HACKED" or a list of attempts; `pending_submissions`."""
+        return self._json("/progress")
+
     def reference_archive(self) -> bytes | None:
         login = self._request("/login").decode("utf-8")
         csrf = re.search(r'name="csrf"\s+value="([^"]+)"', login)

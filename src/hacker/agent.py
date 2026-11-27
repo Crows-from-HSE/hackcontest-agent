@@ -66,6 +66,8 @@ class Agent:
         self.analyzer = Analyzer(llm, use_reference=use_reference)
         self.workdir = workdir
         self.parallel = parallel
+        # "<task>/<wrong file>" → sha256 of tests the contest judge rejected for that pair
+        self.rejected: dict[str, frozenset[str]] = {}
 
     def prepare(self, task) -> TaskContext:
         if self.order == ["naive"]:  # the baseline uses no analysis at all
@@ -86,6 +88,7 @@ class Agent:
             budget=self.budget,
             peers=peers,
             peer_fallback=self.peer_fallback,
+            rejected=self.rejected.get(f"{ctx.task.name}/{wrong_path.name}", frozenset()),
         )
         start = time.perf_counter()
         order = list(self.order)
@@ -172,11 +175,16 @@ class Agent:
             return
         session.submit_unverified(test, "fallback:naive")
 
-    def solve(self, task, out_dir: Path | None = None) -> list[HackResult]:
+    def solve(
+        self, task, out_dir: Path | None = None, only: set[str] | None = None
+    ) -> list[HackResult]:
+        """Hack every wrong solution of `task`, or only those named in `only` (the others
+        are still peers: the judge already accepted a test for them)."""
         ctx = self.prepare(task)
+        targets = [w for w in task.wrongs if only is None or w.name in only]
         with ThreadPoolExecutor(max(1, self.parallel)) as pool:
-            results = list(pool.map(lambda w: self.hack(ctx, w), task.wrongs))
-        for path in task.unsupported:
+            results = list(pool.map(lambda w: self.hack(ctx, w), targets))
+        for path in task.unsupported if only is None else []:
             log(f"[{task.name}] WARNING {path.name}: language not supported, pair skipped")
             results.append(
                 HackResult(

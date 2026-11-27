@@ -34,10 +34,15 @@ def solve_all(
     resume: bool = False,
     deadline: float | None = None,
     log: Callable[[str], None] = print,
+    only: dict[str, set[str]] | None = None,
+    on_done: Callable[[Task, list[dict]], None] | None = None,
 ) -> dict:
     """Solve every task, write `<out>/summary.json`, return the summary.
 
     `deadline` (seconds from the start): tasks not started by then are skipped and listed.
+    `only`: task name → wrong solutions to attack (contest: pairs not hacked yet).
+    `on_done(task, results)` runs as soon as a task is finished (contest: upload its tests);
+    its failure is logged and does not stop the other tasks.
     """
     out.mkdir(parents=True, exist_ok=True)
     todo = [t for t in tasks if not (resume and (out / t.name / "report.json").exists())]
@@ -54,7 +59,8 @@ def solve_all(
                 skipped.append(task.name)
             return
         try:
-            results = [r.as_dict() for r in agent.solve(task, out_dir=out)]
+            kwargs = {} if only is None else {"only": only.get(task.name, set())}
+            results = [r.as_dict() for r in agent.solve(task, out_dir=out, **kwargs)]
         except Exception as e:  # noqa: BLE001 — one broken task must not stop the others
             with lock:
                 failed.append(task.name)
@@ -65,6 +71,11 @@ def solve_all(
             f"{task.name}: verified {counts['verified']}, guesses {counts['guess']}, "
             f"empty {counts['empty']} of {len(results)} → {out / task.name}"
         )
+        if on_done is not None:
+            try:
+                on_done(task, results)
+            except Exception as e:  # noqa: BLE001 — an upload error must not lose the run
+                log(f"{task.name}: after-task step failed — {e!r}"[:300])
 
     # Tasks in parallel share the CPU: keep it small, TL verdicts get noisy under load.
     with ThreadPoolExecutor(max(1, task_parallel)) as pool:

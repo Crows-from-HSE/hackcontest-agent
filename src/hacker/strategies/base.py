@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import time
 from dataclasses import dataclass, field
 from typing import Protocol
@@ -30,6 +31,11 @@ class Attempt:
     oracle: str = ""
 
 
+def test_digest(test: str) -> str:
+    """Identity of a test as the judge sees it: sha256 of the normalized text."""
+    return hashlib.sha256(normalize_test(test).encode("utf-8")).hexdigest()
+
+
 @dataclass
 class Session:
     ctx: TaskContext
@@ -57,6 +63,9 @@ class Session:
     suspects: list[tuple[int, int, str, str]] = field(default_factory=list)
     # Set by slow-probe: (solution seconds, median peer seconds, test size) on a max input.
     slow_hint: tuple[float, float, int] | None = None
+    # sha256 of tests the contest judge already rejected for this pair (`test_digest`):
+    # never offered again, so the search goes on to another counter-test.
+    rejected: frozenset[str] = frozenset()
     _sibling_seen: int = 0
     _in_siblings: bool = False
 
@@ -139,6 +148,10 @@ class Session:
             return None
         h = hash(test)
         if h in self._seen:
+            return None
+        if self.rejected and test_digest(test) in self.rejected:
+            self._seen.add(h)
+            self.attempts.append(Attempt(origin, "rejected by the contest judge", False, len(test)))
             return None
         self._seen.add(h)
         ctx = self.ctx
@@ -238,7 +251,10 @@ class Session:
                 return
 
     def best_suspect(self) -> tuple[str, str] | None:
-        return (self.suspects[0][2], self.suspects[0][3]) if self.suspects else None
+        for _prio, _order, test, why in self.suspects:
+            if test_digest(test) not in self.rejected:
+                return test, why
+        return None
 
     def peer_runs(self, test: str) -> list:
         """Each peer's RunResult on `test`. Peers go through the task-wide RunCache, with the
@@ -320,8 +336,9 @@ class Session:
 
     def submit_unverified(self, test: str, origin: str) -> None:
         """Baseline only: accept a test without any local check."""
-        if self.found_test is None:
-            self.found_test, self.found_by = normalize_test(test), origin
+        test = normalize_test(test)
+        if self.found_test is None and test_digest(test) not in self.rejected:
+            self.found_test, self.found_by = test, origin
             self.attempts.append(Attempt(origin, "unverified", True, len(test)))
 
     def feedback(self, res: JudgeResult | None, test: str | None) -> str:

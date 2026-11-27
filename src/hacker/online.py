@@ -1,4 +1,10 @@
-"""Запуск агента на задачах судьи и отправка подтверждённых контртестов."""
+"""Запуск агента на задачах судьи и отправка контртестов.
+
+Раунды: в каждом атакуются только пары, которые судья ещё не засчитал (/api/v1/progress),
+тесты задачи уходят сразу после неё. Отправленное записывается в `submitted.json`: тест,
+уже отправленный на пару, второй раз не уходит, а если пара после проверки не взломана,
+агент в следующем раунде его не предлагает и ищет другой (`Session.rejected`).
+"""
 
 from __future__ import annotations
 
@@ -7,17 +13,27 @@ import io
 import json
 import math
 import re
+import threading
 import time
 import uuid
 from collections import defaultdict
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from zipfile import BadZipFile, ZipFile
 
-from hacker.contest import write_submission_zip
+from hacker.analysis import normalize_test
+from hacker.contest import _status, collect, format_summary, solve_all, write_submission_zip
 from hacker.contest_api import ContestAPI, ContestError
+from hacker.strategies.base import test_digest
 from hacker.task import SOURCE_SUFFIXES, Task
+
+# Guesses are unverified: a big one would burn the team's storage for a long shot.
+GUESS_MAX_BYTES = 1 << 20
+# Uploads kept for the operator's manual submissions, share of storage we may fill.
+RESERVE_UPLOADS = 20
+STORAGE_SHARE = 0.9
 
 
 class UnsupportedLanguage(ContestError):
@@ -32,6 +48,8 @@ class Target:
     suffix: str
     time_limit: float
     input_limit: int
+    # The judge counts TL above this (catalogue 27.11: TL 2 s, threshold 4 s).
+    tl_threshold: float = field(default=0.0, compare=False)
 
     @classmethod
     def from_api(cls, row: dict) -> Target:
@@ -53,7 +71,13 @@ class Target:
         time_limit, input_limit = float(row["time_limit_seconds"]), int(row["input_limit_bytes"])
         if not math.isfinite(time_limit) or time_limit <= 0 or input_limit <= 0:
             raise ContestError(f"{pair}: invalid runner limits")
-        return cls(group, pair, version, suffix, time_limit, input_limit)
+        threshold = float(row.get("tl_threshold_seconds") or 0)
+        return cls(group, pair, version, suffix, time_limit, input_limit, threshold)
+
+    @property
+    def judge_time_limit(self) -> float:
+        """The time limit the agent works with: TL only counts above the threshold."""
+        return max(self.time_limit, self.tl_threshold)
 
     @property
     def source_name(self) -> str:
@@ -67,6 +91,9 @@ class UploadLimits:
     uncompressed: int
     upload: int
     interval: float
+    pending: int = 3
+    total: int = 1000
+    storage: int = 64 << 20
 
     @classmethod
     def from_api(cls, raw: dict) -> UploadLimits:
@@ -77,7 +104,12 @@ class UploadLimits:
         interval = float(raw["min_submit_interval_seconds"])
         if min(counts) <= 0 or not math.isfinite(interval) or interval < 0:
             raise ContestError("Invalid upload limits in catalogue")
-        return cls(*counts, interval)
+        extra = (
+            int(raw.get("pending_submissions") or 3),
+            int(raw.get("total_submissions") or 1000),
+            int(raw.get("participant_storage_bytes") or 64 << 20),
+        )
+        return cls(*counts, interval, *extra)
 
 
 def read_catalogue(api: ContestAPI, out: Path) -> tuple[list[Target], UploadLimits, Path]:
@@ -132,7 +164,7 @@ def download_tasks(api: ContestAPI, targets: list[Target], root: Path) -> list[T
     for target in targets:
         groups[target.group].append(target)
 
-    missing = {group for group in groups if not (root / group / "meta.json").is_file()}
+    missing = {group for group in groups if not (root / group / "statement.md").is_file()}
     references = _read_references(api, missing) if missing else {}
     tasks = []
     for group, problems in groups.items():
@@ -146,14 +178,21 @@ def download_tasks(api: ContestAPI, targets: list[Target], root: Path) -> list[T
                     raise ContestError(f"{target.pair}: target changed since catalogue download")
                 statements.add(detail["statement"])
                 (folder / target.source_name).write_text(detail["source"], encoding="utf-8")
-            limits = {target.time_limit for target in problems}
-            if len(statements) != 1 or len(limits) != 1:
-                raise ContestError(f"Task {group} has inconsistent statements or time limits")
-            (folder / "statement.md").write_text(statements.pop(), encoding="utf-8")
+            if len(statements) != 1:
+                raise ContestError(f"Task {group} has inconsistent statements")
             if group in references:
                 suffix, source = references[group]
                 (folder / f"ref{suffix}").write_bytes(source)
-            _write_json(folder / "meta.json", {"time_limit": limits.pop()})
+            (folder / "statement.md").write_text(statements.pop(), encoding="utf-8")
+        limits = {(t.judge_time_limit, t.time_limit, t.tl_threshold) for t in problems}
+        if len(limits) != 1:
+            raise ContestError(f"Task {group} has inconsistent time limits")
+        judge_tl, nominal, threshold = limits.pop()
+        # Rewritten every run: a workspace from an older version gets the threshold too.
+        _write_json(
+            folder / "meta.json",
+            {"time_limit": judge_tl, "time_limit_nominal": nominal, "tl_threshold": threshold},
+        )
         task = Task.load(folder)
         _describe(task)
         tasks.append(task)
@@ -177,107 +216,314 @@ def _describe(task: Task) -> None:
         print(f"  WARNING: task {task.name}: no samples found in statement.md")
 
 
-def _make_archives(
+def _archives(
     entries: list[tuple[str, bytes]], limit: int, prefix: str = "tests"
-) -> list[tuple[str, bytes]]:
+) -> list[tuple[str, bytes, list[str]]]:
+    """(upload name, body, .in names inside): one ZIP, split in halves while too big."""
     buffer = io.BytesIO()
     write_submission_zip(buffer, entries)
     body = buffer.getvalue()
     if len(body) <= limit:
         digest = hashlib.sha256(body).hexdigest()[:16]
-        return [(f"{prefix}-{digest}.zip", body)]
+        return [(f"{prefix}-{digest}.zip", body, [name for name, _ in entries])]
     if len(entries) == 1:
         filename, contents = entries[0]
         if len(contents) <= limit:
-            return entries
+            return [(filename, contents, [filename])]
         print(f"{filename}: exceeds judge upload limit, omitted from upload")
         return []
     mid = len(entries) // 2
-    return _make_archives(entries[:mid], limit, prefix) + _make_archives(
-        entries[mid:], limit, prefix
-    )
+    return _archives(entries[:mid], limit, prefix) + _archives(entries[mid:], limit, prefix)
 
 
-def pack_answers(
+def hacked_pairs(progress: dict) -> set[str]:
+    """Pairs the judge has credited to the team (`"HACKED"`; otherwise a list of attempts)."""
+    results = progress.get("results") or {}
+    return {pair for pair, v in results.items() if isinstance(v, str) and v.upper() == "HACKED"}
+
+
+class Ledger:
+    """What this workspace uploaded: sha256 of every test per pair, uploads and bytes.
+
+    Saved to `submitted.json` after each upload. A test already sent to a pair is never sent
+    again (storage and the 1000-upload limit are per team); once the judge has checked it
+    and the pair is still not hacked, the agent treats it as rejected.
+    """
+
+    def __init__(self, path: Path):
+        self.path = path
+        data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        self.tests: dict[str, list[str]] = data.get("tests", {})
+        self.uploads: int = int(data.get("uploads", 0))
+        self.bytes: int = int(data.get("bytes", 0))
+
+    def sent(self, pair: str, digest: str) -> bool:
+        return digest in self.tests.get(pair, ())
+
+    def digests(self, pair: str) -> frozenset[str]:
+        return frozenset(self.tests.get(pair, ()))
+
+    def record(self, tests: list[tuple[str, str]], size: int) -> None:
+        for pair, digest in tests:
+            if digest not in self.tests.setdefault(pair, []):
+                self.tests[pair].append(digest)
+        self.uploads += 1
+        self.bytes += size
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        _write_json(self.path, {"tests": self.tests, "uploads": self.uploads, "bytes": self.bytes})
+
+
+@dataclass
+class Upload:
+    name: str
+    body: bytes
+    tests: list[tuple[str, str]]  # (pair, sha256 of the test)
+    size: int  # uncompressed bytes: what storage is charged for, at most
+
+
+def task_uploads(
     targets: list[Target],
-    summary: dict,
+    results: list[dict],
     answers: Path,
-    out: Path,
+    hacked: set[str],
+    ledger: Ledger,
     limits: UploadLimits,
     verified_only: bool = False,
-) -> list[tuple[str, bytes]]:
-    """Archives to upload: verified tests first, then fallback guesses in their own archives.
+    log: Callable[[str], None] = print,
+    inputs: Path | None = None,
+) -> list[Upload]:
+    """Uploads for one task: verified tests first, then guesses in their own archives.
 
-    A failed test costs nothing on this judge, so guesses are sent too (unless
-    `verified_only`), but never in the same archive as verified tests and never before them.
+    Skipped: pairs the judge already credited, tests already sent to that pair, inputs over
+    the judge limit and guesses over GUESS_MAX_BYTES. Every packed test is also written to
+    `inputs/<pair>.in` for a manual upload.
     """
-    status = {(row["task"], row["wrong"]): row["status"] for row in summary["rows"]}
-    kinds = ("verified",) if verified_only else ("verified", "guess")
-    archives = []
-    for kind in kinds:
-        prefix = "tests" if kind == "verified" else "guesses"
+    status = {r["wrong"]: r.get("status") or _status(r) for r in results}
+    uploads: list[Upload] = []
+    for kind in ("verified",) if verified_only else ("verified", "guess"):
         batch: list[tuple[str, bytes]] = []
-        size = 0
+        digests: dict[str, tuple[str, str]] = {}
         for target in targets:
-            if status.get((target.group, target.source_name)) != kind:
+            if target.pair in hacked or status.get(target.source_name) != kind:
                 continue
-            source = answers / target.group / f"{Path(target.source_name).stem}.txt"
-            contents = source.read_text(encoding="utf-8").encode("utf-8")
-            filename = f"{target.pair}.in"
-            (out / "inputs").mkdir(parents=True, exist_ok=True)
-            (out / "inputs" / filename).write_bytes(contents)
+            path = answers / f"{Path(target.source_name).stem}.txt"
+            if not path.is_file():
+                continue
+            test = normalize_test(path.read_text(encoding="utf-8"))
+            digest = test_digest(test)
+            if ledger.sent(target.pair, digest):
+                continue
+            contents = test.encode("utf-8")
             if len(contents) > min(target.input_limit, limits.input_bytes, limits.uncompressed):
-                print(f"{filename}: exceeds judge input limit, omitted from upload")
+                log(f"{target.pair}.in: exceeds judge input limit, not uploaded")
                 continue
-            if len(batch) == limits.files or size + len(contents) > limits.uncompressed:
-                archives.extend(_make_archives(batch, limits.upload, prefix))
-                batch, size = [], 0
-            batch.append((filename, contents))
-            size += len(contents)
-        if batch:
-            archives.extend(_make_archives(batch, limits.upload, prefix))
-    return archives
+            if kind == "guess" and len(contents) > GUESS_MAX_BYTES:
+                log(f"{target.pair}.in: guess of {len(contents)} bytes, not uploaded")
+                continue
+            batch.append((f"{target.pair}.in", contents))
+            digests[f"{target.pair}.in"] = (target.pair, digest)
+            if inputs is not None:
+                inputs.mkdir(parents=True, exist_ok=True)
+                (inputs / f"{target.pair}.in").write_bytes(contents)
+        prefix = "tests" if kind == "verified" else "guesses"
+        for start in range(0, len(batch), limits.files):
+            part = batch[start : start + limits.files]
+            for name, body, files in _archives(part, limits.upload, prefix):
+                size = sum(len(c) for f, c in part if f in files)
+                uploads.append(Upload(name, body, [digests[f] for f in files], size))
+    return uploads
 
 
-def submit_answers(
-    api: ContestAPI, archives: list[tuple[str, bytes]], out: Path, interval: float, dry_run: bool
-) -> None:
-    if not archives:
-        print("No tests to submit.")
-        return
-    uploads = out / "submissions"
-    uploads.mkdir(parents=True, exist_ok=True)
-    next_upload = 0.0
-    for filename, body in archives:
-        archive = uploads / filename
-        archive.write_bytes(body)
-        if dry_run:
-            print(f"Prepared {archive}")
-            continue
-        digest = hashlib.sha256(body).hexdigest()
-        receipt = uploads / f"{filename}.{digest[:16]}.json"
+class Submitter:
+    """Uploads one archive at a time: interval, the judge queue, team limits, receipts.
+
+    Thread-safe: tasks solved in parallel upload through one submitter.
+    """
+
+    def __init__(
+        self,
+        api: ContestAPI,
+        limits: UploadLimits,
+        run: Path,
+        ledger: Ledger,
+        dry_run: bool = False,
+        log: Callable[[str], None] = print,
+    ):
+        self.api, self.limits, self.ledger, self.dry_run, self.log = (
+            api,
+            limits,
+            ledger,
+            dry_run,
+            log,
+        )
+        self.dir = run / "submissions"
+        self._lock = threading.Lock()
+        self._next = 0.0
+
+    def upload(self, item: Upload) -> dict | None:
+        with self._lock:
+            return self._upload(item)
+
+    def _upload(self, item: Upload) -> dict | None:
+        self.dir.mkdir(parents=True, exist_ok=True)
+        archive = self.dir / item.name
+        archive.write_bytes(item.body)
+        pairs = ", ".join(pair for pair, _ in item.tests)
+        if self.dry_run:
+            self.log(f"Prepared {archive} ({pairs})")
+            return None
+        digest = hashlib.sha256(item.body).hexdigest()
+        receipt = self.dir / f"{item.name}.{digest[:16]}.json"
         if receipt.is_file():
             try:
                 response = json.loads(receipt.read_text(encoding="utf-8"))
             except ValueError:
                 pass  # Перезапрос с тем же ключом.
             else:
-                print(f"Already submitted {archive}: {json.dumps(response, ensure_ascii=False)}")
-                continue
-        key = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{filename}:{digest}"))
-        if (delay := next_upload - time.monotonic()) > 0:
-            time.sleep(delay)
+                if not all(self.ledger.sent(p, d) for p, d in item.tests):
+                    self.ledger.record(item.tests, item.size)
+                self.log(f"Already submitted {archive}: {json.dumps(response, ensure_ascii=False)}")
+                return response
+        if self.ledger.uploads >= self.limits.total - RESERVE_UPLOADS:
+            self.log(f"NOT uploaded {item.name} ({pairs}): team upload limit nearly reached")
+            return None
+        if self.ledger.bytes + item.size > self.limits.storage * STORAGE_SHARE:
+            self.log(f"NOT uploaded {item.name} ({pairs}): team storage nearly full")
+            return None
+        self._wait_queue()
+        key = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{item.name}:{digest}"))
         for attempt in range(3):
             try:
-                response = api.submit(filename, body, key)
+                response = self.api.submit(item.name, item.body, key)
                 break
             except ContestError as exc:
                 permanent = exc.status is not None and exc.status < 500 and exc.status != 429
                 if permanent or attempt == 2:
                     raise ContestError(f"{archive}: {exc}. Restart with --resume to retry") from exc
-                delay = max(interval if exc.status == 429 else 1 + attempt, exc.retry_after)
-                print(f"{exc}. Retrying {filename} in {delay:g} s", flush=True)
+                delay = max(
+                    self.limits.interval if exc.status == 429 else 1 + attempt, exc.retry_after
+                )
+                self.log(f"{exc}. Retrying {item.name} in {delay:g} s")
                 time.sleep(delay)
-        next_upload = time.monotonic() + interval
+        self._next = time.monotonic() + self.limits.interval
         _write_json(receipt, response)
-        print(f"Submitted {archive}: {json.dumps(response, ensure_ascii=False)}")
+        self.ledger.record(item.tests, item.size)
+        self.log(f"Submitted {archive} ({pairs}): {json.dumps(response, ensure_ascii=False)}")
+        return response
+
+    def _wait_queue(self, max_wait: float = 1800.0) -> None:
+        """30 s between uploads and at most `limits.pending` of ours in the judge queue."""
+        if (delay := self._next - time.monotonic()) > 0:
+            time.sleep(delay)
+        waited = 0.0
+        while waited < max_wait:
+            try:
+                pending = len(self.api.progress().get("pending_submissions") or [])
+            except ContestError:
+                return  # the upload itself will report the problem
+            if pending < self.limits.pending:
+                return
+            step = max(self.limits.interval, 5.0)
+            self.log(f"judge queue: {pending} of our uploads pending, waiting {step:g} s")
+            time.sleep(step)
+            waited += step
+
+
+def wait_verdicts(api: ContestAPI, timeout: float, log: Callable[[str], None] = print) -> dict:
+    """Progress once none of our uploads is pending, or after `timeout` seconds."""
+    started = time.monotonic()
+    while True:
+        progress = api.progress()
+        pending = len(progress.get("pending_submissions") or [])
+        if not pending or time.monotonic() - started > timeout:
+            if pending:
+                log(f"verdicts: {pending} uploads still pending after {timeout:g} s, going on")
+            return progress
+        log(f"verdicts: {pending} uploads pending, checking again in 15 s")
+        time.sleep(15)
+
+
+def run_rounds(
+    api: ContestAPI,
+    tasks: list[Task],
+    targets: list[Target],
+    limits: UploadLimits,
+    run: Path,
+    agent_for_round: Callable[[int], object],
+    rounds: int = 2,
+    task_parallel: int = 1,
+    resume: bool = False,
+    deadline: float | None = None,
+    dry_run: bool = False,
+    verified_only: bool = False,
+    verdict_timeout: float = 1200.0,
+    log: Callable[[str], None] = print,
+) -> None:
+    """Solve and upload in rounds; each round attacks only the pairs the judge has not
+    credited yet, and uploads a task's tests as soon as the task is finished."""
+    ledger = Ledger(run / "submitted.json")
+    submitter = Submitter(api, limits, run, ledger, dry_run, log)
+    by_group: dict[str, list[Target]] = defaultdict(list)
+    for target in targets:
+        by_group[target.group].append(target)
+    for rnd in range(1, rounds + 1):
+        progress = api.progress() if rnd == 1 else wait_verdicts(api, verdict_timeout, log)
+        hacked = hacked_pairs(progress)
+        todo = {
+            group: {t.source_name for t in ts if t.pair not in hacked}
+            for group, ts in by_group.items()
+        }
+        todo = {group: names for group, names in todo.items() if names}
+        left = sum(len(names) for names in todo.values())
+        log(f"\n=== round {rnd}: {left} pairs left, {len(hacked)} hacked (judge)")
+        if not todo:
+            log("all pairs are hacked")
+            return
+        agent = agent_for_round(rnd)
+        agent.rejected = {
+            f"{t.group}/{t.source_name}": ledger.digests(t.pair)
+            for t in targets
+            if t.pair not in hacked and ledger.digests(t.pair)
+        }
+        answers = run / ("answers" if rnd == 1 else f"answers-r{rnd}")
+        uploaded: set[str] = set()
+
+        def upload_task(
+            task: Task, results: list[dict], answers=answers, hacked=hacked, uploaded=uploaded
+        ) -> None:
+            uploaded.add(task.name)
+            for item in task_uploads(
+                by_group[task.name],
+                results,
+                answers / task.name,
+                hacked,
+                ledger,
+                limits,
+                verified_only,
+                log,
+                inputs=run / "inputs",
+            ):
+                submitter.upload(item)
+
+        summary = solve_all(
+            agent,
+            [task for task in tasks if task.name in todo],
+            answers,
+            task_parallel=task_parallel,
+            resume=resume,
+            deadline=deadline,
+            log=log,
+            only=todo,
+            on_done=upload_task,
+        )
+        log("\n" + format_summary(summary))
+        # Tasks finished by an earlier run (--resume) or whose upload failed: the ledger and
+        # the receipts make this a no-op for everything already sent.
+        rows = collect(answers, sorted(todo))["rows"]
+        for task in tasks:
+            mine = [r for r in rows if r["task"] == task.name]
+            if mine and task.name not in uploaded:
+                upload_task(task, mine)
+        if dry_run:
+            log("dry run: no uploads, so no verdicts for another round")
+            return

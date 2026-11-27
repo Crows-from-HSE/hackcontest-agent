@@ -34,10 +34,12 @@ def judge(monkeypatch):
             "input_limit_bytes": 2048,
             "language": "python3",
             "time_limit_seconds": 2,
+            "tl_threshold_seconds": 4,
             "version": "stage-test-v1",
         }
         for pair in wrong
     ]
+    credited = set()
     limits = {
         "archive_files": 128,
         "input_bytes": 2048,
@@ -73,6 +75,9 @@ def judge(monkeypatch):
                 self.reply({}, status=401)
             elif self.path == "/api/v1/problems":
                 self.reply({"problems": problems, "limits": limits})
+            elif self.path == "/api/v1/progress":
+                results = {p: ("HACKED" if p in credited else []) for p in wrong}
+                self.reply({"pending_submissions": [], "results": results})
             elif self.path.startswith("/api/v1/problems/"):
                 pair = self.path.rsplit("/", 1)[-1]
                 problem = next(row for row in problems if row["id"] == pair)
@@ -96,6 +101,8 @@ def judge(monkeypatch):
                         Retry_After="0",
                     )
                 else:
+                    with ZipFile(io.BytesIO(body)) as files:  # 4-2 is the reference itself
+                        credited.update(n[:-3] for n in files.namelist() if n != "4-2.in")
                     self.reply({"submission_id": "sub_test1", "status": "queued"}, status=202)
             else:
                 self.reply({}, status=403)
@@ -115,8 +122,10 @@ def judge(monkeypatch):
 
 def test_contest_downloads_solves_and_submits(tmp_path, judge, capsys):
     reads, uploads, _ = judge
-    command = ["contest", "--out", str(tmp_path), "--strategies", "samples"]
+    command = ["contest", "--out", str(tmp_path), "--strategies", "samples", "--rounds", "1"]
     main([*command, "--dry-run"])
+    meta = json.loads(next(tmp_path.rglob("4/meta.json")).read_text(encoding="utf-8"))
+    assert meta["time_limit"] == 4 and meta["time_limit_nominal"] == 2  # TL counts above 4 s
     assert "/api/v1/problems/4-1" in reads and "/tasks/archive.zip" in reads
     assert next(tmp_path.rglob("4-1.in")).read_bytes() == b"3\n"
     assert not list(tmp_path.rglob("4-2.in"))
@@ -139,7 +148,19 @@ def test_contest_downloads_solves_and_submits(tmp_path, judge, capsys):
 
 def test_contest_skips_empty_submission(tmp_path, judge):
     _, uploads, _ = judge
-    main(["contest", "--out", str(tmp_path), "--strategies", "samples", "--deadline", "-1"])
+    main(
+        [
+            "contest",
+            "--out",
+            str(tmp_path),
+            "--strategies",
+            "samples",
+            "--deadline",
+            "-1",
+            "--rounds",
+            "1",
+        ]
+    )
     assert not list(tmp_path.rglob("*.in"))
     assert uploads == []
 
@@ -147,7 +168,7 @@ def test_contest_skips_empty_submission(tmp_path, judge):
 def test_contest_retries_with_the_same_idempotency_key(tmp_path, judge):
     _, uploads, errors = judge
     errors.append(429)
-    main(["contest", "--out", str(tmp_path), "--strategies", "samples"])
+    main(["contest", "--out", str(tmp_path), "--strategies", "samples", "--rounds", "1"])
     [(first, initial), (retry, repeated)] = uploads
     assert first["Idempotency-Key"] == retry["Idempotency-Key"]
     assert initial == repeated
@@ -188,29 +209,99 @@ def test_unsupported_language_skips_only_that_pair(tmp_path, capsys):
     assert "5-2: unsupported judge language 'kotlin'" in capsys.readouterr().out
 
 
-def test_guesses_go_in_their_own_archives_after_verified(tmp_path):
-    from hacker.online import Target, UploadLimits, pack_answers
+def test_task_uploads_order_ledger_and_hacked(tmp_path):
+    from hacker.online import Ledger, Target, UploadLimits, task_uploads
 
-    targets = [Target.from_api(_row(p)) for p in ("6-1", "6-2", "6-3")]
+    targets = [Target.from_api(_row(p)) for p in ("6-1", "6-2", "6-3", "6-4")]
     answers = tmp_path / "answers" / "6"
     answers.mkdir(parents=True)
-    for p in ("6-1", "6-2"):
-        (answers / f"wrong_{p}.txt").write_text(p + "\n", encoding="utf-8")
-    summary = {
-        "rows": [
-            {"task": "6", "wrong": "wrong_6-2.py", "status": "guess"},
-            {"task": "6", "wrong": "wrong_6-1.py", "status": "verified"},
-            {"task": "6", "wrong": "wrong_6-3.py", "status": "empty"},
-        ]
-    }
+    for p in ("6-1", "6-2", "6-4"):
+        (answers / f"wrong_{p}.txt").write_text(p + "  \n\n", encoding="utf-8")
+    results = [
+        {"wrong": "wrong_6-2.py", "found": True, "verified": False},
+        {"wrong": "wrong_6-1.py", "found": True, "verified": True},
+        {"wrong": "wrong_6-3.py", "found": False},
+        {"wrong": "wrong_6-4.py", "found": True, "verified": True},
+    ]
     limits = UploadLimits.from_api(LIMITS)
+    ledger = Ledger(tmp_path / "submitted.json")
 
-    archives = pack_answers(targets, summary, tmp_path / "answers", tmp_path, limits)
-    assert [name.split("-")[0] for name, _ in archives] == ["tests", "guesses"]
-    with ZipFile(io.BytesIO(archives[0][1])) as files:
-        assert files.namelist() == ["6-1.in"]
-    with ZipFile(io.BytesIO(archives[1][1])) as files:
-        assert files.namelist() == ["6-2.in"]
+    ups = task_uploads(targets, results, answers, {"6-4"}, ledger, limits)
+    assert [u.name.split("-")[0] for u in ups] == ["tests", "guesses"]
+    assert [pair for pair, _ in ups[0].tests] == ["6-1"]  # 6-4 is hacked already
+    with ZipFile(io.BytesIO(ups[0].body)) as files:
+        assert files.read("6-1.in") == b"6-1\n"  # testlib: no trailing spaces or blank lines
+    assert [pair for pair, _ in ups[1].tests] == ["6-2"]
 
-    only = pack_answers(targets, summary, tmp_path / "answers", tmp_path, limits, True)
-    assert len(only) == 1 and only[0][0].startswith("tests-")
+    for up in ups:
+        ledger.record(up.tests, up.size)
+    assert task_uploads(targets, results, answers, set(), ledger, limits)[0].tests[0][0] == "6-4"
+    assert Ledger(tmp_path / "submitted.json").uploads == 2  # saved to disk
+    only = task_uploads(targets, results, answers, {"6-4"}, Ledger(tmp_path / "x"), limits, True)
+    assert len(only) == 1 and only[0].name.startswith("tests-")
+
+
+def test_rounds_attack_only_unhacked_pairs_and_skip_rejected_tests(tmp_path):
+    from hacker.online import Target, UploadLimits, run_rounds
+    from hacker.strategies.base import test_digest
+    from hacker.task import Task
+
+    root = tmp_path / "tasks" / "7"
+    root.mkdir(parents=True)
+    (root / "statement.md").write_text("x\n", encoding="utf-8")
+    for p in ("7-1", "7-2"):
+        (root / f"wrong_{p}.py").write_text("print(0)\n", encoding="utf-8")
+    task = Task.load(root)
+    targets = [Target.from_api(_row(p)) for p in ("7-1", "7-2")]
+
+    class Api:
+        def __init__(self):
+            self.uploads, self.credited = [], set()
+
+        def progress(self):
+            return {
+                "pending_submissions": [],
+                "results": {p: "HACKED" if p in self.credited else [] for p in ("7-1", "7-2")},
+            }
+
+        def submit(self, name, body, key):
+            with ZipFile(io.BytesIO(body)) as files:
+                names = files.namelist()
+            self.uploads.append(names)
+            self.credited.update(n[:-3] for n in names if n == "7-1.in")  # 7-2's test fails
+            return {"submission_id": f"s{len(self.uploads)}"}
+
+    seen = []
+
+    class Agent:
+        rejected = {}
+
+        def solve(self, task, out_dir=None, only=None):
+            seen.append((sorted(only), dict(self.rejected)))
+            d = out_dir / task.name
+            d.mkdir(parents=True, exist_ok=True)
+            results = []
+            for w in sorted(only):
+                (d / f"{w[:-3]}.txt").write_text(f"{len(seen)}\n", encoding="utf-8")
+                results.append({"wrong": w, "found": True, "verified": True})
+            (d / "report.json").write_text(json.dumps({"results": results}), encoding="utf-8")
+            return [type("R", (), {"as_dict": lambda self, r=r: r})() for r in results]
+
+    api = Api()
+    limits = UploadLimits.from_api(LIMITS)
+    run_rounds(
+        api,
+        [task],
+        targets,
+        limits,
+        tmp_path,
+        lambda rnd: Agent(),
+        rounds=2,
+        verdict_timeout=0,
+        log=lambda *_: None,
+    )
+    assert seen[0][0] == ["wrong_7-1.py", "wrong_7-2.py"] and seen[0][1] == {}
+    # round 2: only 7-2, and the test the judge rejected is excluded from the search
+    assert seen[1][0] == ["wrong_7-2.py"]
+    assert seen[1][1] == {"7/wrong_7-2.py": frozenset({test_digest("1\n")})}
+    assert api.uploads == [["7-1.in", "7-2.in"], ["7-2.in"]]

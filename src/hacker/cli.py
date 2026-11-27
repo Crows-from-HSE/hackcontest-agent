@@ -1,7 +1,7 @@
 """Command-line entry point.
 
 hacker solve TASKS [--out answers] [--task-parallel N] [--resume]  contest: tests for every pair
-hacker contest [--out data/contest] [--dry-run]                   download, solve and submit
+hacker contest [--strategies free] [--rounds 2] [--dry-run]      download, solve, submit
 hacker import SRC --out contest                                    organizers' files → task folders
 hacker eval TASKS_ROOT --name NAME [--strategies a,b] [--limit N]  offline metric
 hacker report RUN [RUN ...]                                        compare eval runs
@@ -79,10 +79,9 @@ def _cmd_solve(args: argparse.Namespace) -> None:
 def _cmd_contest(args: argparse.Namespace) -> None:
     from dataclasses import replace
 
-    from hacker.contest import format_summary, solve_all
     from hacker.contest_api import CONTEST_MODEL, ContestAPI, ContestError
     from hacker.llm import LLM, LLMConfig
-    from hacker.online import download_tasks, pack_answers, read_catalogue, submit_answers
+    from hacker.online import download_tasks, read_catalogue, run_rounds
 
     try:
         cfg = LLMConfig.from_env()
@@ -97,23 +96,45 @@ def _cmd_contest(args: argparse.Namespace) -> None:
 
         print(f"Contest workspace: {run}", flush=True)
         tasks = download_tasks(api, catalogue, run / "tasks")
-        llm = LLM(replace(cfg, base_url=f"{api.origin}/v1", api_key=api.token, model=CONTEST_MODEL))
+        # The team quota is per hour: a call that hits it waits for the next hour (~30 min of
+        # retries) instead of leaving the task analysis without a validator or generator.
+        # extra_body of another provider (.env of the experiments) must not reach this one.
+        llm = LLM(
+            replace(
+                cfg,
+                base_url=f"{api.origin}/v1",
+                api_key=api.token,
+                model=CONTEST_MODEL,
+                extra_body=None,
+                rate_limit_retries=max(cfg.rate_limit_retries, 20),
+            )
+        )
         args.workdir = args.workdir or run / "work"
-        agent = _agent(args, llm=llm)
-        answers = run / "answers"
-        summary = solve_all(
-            agent,
+
+        def agent_for_round(rnd: int):
+            if rnd == 1:
+                return _agent(args, llm=llm)
+            # Pairs left after a round: the full system with more time, rejected tests excluded.
+            later = argparse.Namespace(**vars(args))
+            later.strategies = args.next_strategies
+            later.time_budget = args.next_time_budget or 2 * args.time_budget
+            return _agent(later, llm=llm)
+
+        run_rounds(
+            api,
             tasks,
-            answers,
+            catalogue,
+            limits,
+            run,
+            agent_for_round,
+            rounds=args.rounds,
             task_parallel=args.task_parallel,
             resume=args.resume,
             deadline=args.deadline * 60 if args.deadline else None,
+            dry_run=args.dry_run,
+            verified_only=args.verified_only,
         )
-        print("\n" + format_summary(summary))
-        archives = pack_answers(
-            catalogue, summary, answers, run, limits, verified_only=args.verified_only
-        )
-        submit_answers(api, archives, run, limits.interval, args.dry_run)
+        print(json.dumps(llm.stats.as_dict()))
     except (ContestError, OSError, ValueError, KeyError, TypeError) as exc:
         raise SystemExit(f"hacker contest: {exc}") from exc
 
@@ -279,6 +300,23 @@ def main(argv: list[str] | None = None) -> None:
         "--verified-only",
         action="store_true",
         help="do not upload fallback guesses (they cost nothing on this judge)",
+    )
+    contest.add_argument(
+        "--rounds",
+        type=int,
+        default=2,
+        help="rounds: each attacks only the pairs the judge has not credited yet",
+    )
+    contest.add_argument(
+        "--next-strategies",
+        default="default",
+        help="strategies for rounds after the first (default: the full system)",
+    )
+    contest.add_argument(
+        "--next-time-budget",
+        type=float,
+        default=0,
+        help="seconds per pair after the first round (0: twice --time-budget)",
     )
     _solve_args(contest)
     _agent_args(contest, online=True)
