@@ -603,7 +603,7 @@ def test_slow_probe_flags_slow_solution_and_moves_tl_forward(tmp_path):
 
     s2.slow_hint = (0.6, 0.02, 4)
     TimeLimit().run(s2)
-    assert "MEASURED" in calls[-1] and "0.60 s" in calls[-1]
+    assert "MEASURED" in calls[0] and "0.60 s" in calls[0]  # the first prompt; retries follow
 
 
 def test_tl_moves_forward_after_slow_probe(tmp_path, monkeypatch):
