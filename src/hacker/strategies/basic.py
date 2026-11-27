@@ -38,6 +38,30 @@ class Stress:
                     return
 
 
+class StressMore(Stress):
+    """Stress past the first 60 seeds per profile, until the pair budget runs out.
+
+    Last in the order: the other strategies get their turn first. Contest 27.11: pairs
+    stopped after ~180 tests in 25-60 s of a 300 s budget, and wrong_6-1 first fails on
+    the 90th test of the very same "small" profile.
+    """
+
+    name = "stress-more"
+
+    def __init__(self, first: int = 61, last: int = 20000, profiles=("tiny", "small", "edge")):
+        super().__init__(last, profiles)
+        self.first = first
+
+    def run(self, s: Session) -> None:
+        if s.ctx.generator is None:
+            return
+        for seed in range(self.first, self.seeds + 1):
+            for profile in self.profiles:
+                s.check(s.ctx.generate(seed, profile), f"{self.name}:{profile}")
+                if s.out_of_budget() or s.found is not None:
+                    return
+
+
 class SlowProbe:
     """Early, cheap TL probe: a couple of maximum inputs from the generator.
 

@@ -408,7 +408,14 @@ def test_evaluate_checkpoints_and_deadline(tmp_path):
 def test_strategy_presets():
     from hacker.strategies import resolve_strategies
 
-    assert resolve_strategies("free") == ["samples", "stress", "slow-probe", "mutate", "max"]
+    assert resolve_strategies("free") == [
+        "samples",
+        "stress",
+        "slow-probe",
+        "mutate",
+        "max",
+        "stress-more",
+    ]
     assert resolve_strategies("a, b") == ["a", "b"]
     assert resolve_strategies("") is None
 
@@ -975,3 +982,59 @@ def test_parse_samples_fenced_example_sections():
         "### Пример 2\n\n**Ввод**\n\n```\n5 5\n```\n\n**Вывод**\n\n```\n10\n```\n"
     )
     assert parse_samples(st) == [("1 2\n", "3\n"), ("5 5\n", "10\n")]
+
+
+def _ref_session(tmp_path, wrong_code, ref_code="print(input())\n", time_limit=None):
+    from hacker.analysis import TaskContext
+    from hacker.runner import Solution
+    from hacker.strategies.base import Budget, Session
+
+    task = Task.load(EXAMPLE)
+    if time_limit is not None:
+        task.time_limit = time_limit
+    ref = Solution.from_code(ref_code, ".py", name="ref.py")
+    wrong = Solution.from_code(wrong_code, ".py", name="w.py")
+    ctx = TaskContext(task=task, workdir=tmp_path, oracle=ref, oracle_is_reference=True)
+    return Session(ctx=ctx, wrong=wrong, llm=FakeLLM([]), budget=Budget(seconds=120))
+
+
+def test_stress_more_goes_past_the_first_60_seeds(tmp_path):
+    from hacker.strategies.basic import Stress, StressMore
+
+    # contest 27.11, wrong_6-1: the first failing test of the "small" profile was the 90th
+    s = _ref_session(tmp_path, "x = input()\nprint(0 if x == '90' else x)\n")
+    s.ctx.generator = object()
+    s.ctx.generate = lambda seed, profile: f"{seed}\n"
+    Stress(profiles=("small",)).run(s)
+    assert s.found is None
+    StressMore(profiles=("small",)).run(s)
+    assert s.found is not None and s.found_test == "90\n" and s.found_by == "stress-more:small"
+
+
+def test_much_slower_than_the_reference_is_a_fallback_suspect(tmp_path):
+    slow = "import time\nx = input()\ntime.sleep(0.5)\nprint(x)\n"
+    s = _ref_session(tmp_path, slow, time_limit=2.0)
+    s.SLOW_RATIO = 3.0  # python start-up of the reference varies under a loaded test run
+    res = s.check("7\n", "max")
+    assert not res.is_counter_test and s.best_suspect()[1].startswith("slow: ")
+    fast = _ref_session(tmp_path, "print(input())\n", time_limit=2.0)
+    fast.SLOW_RATIO = 3.0
+    fast.check("7\n", "max")
+    assert fast.best_suspect() is None
+
+
+def test_validator_must_reject_extra_data_after_the_input(tmp_path):
+    from hacker.analysis import Analyzer, TaskContext
+    from hacker.runner import Solution
+
+    # checks the first line only, like task 7's validator: extra lines slip through
+    lenient = (
+        "import sys\n"
+        "a, b = map(int, sys.stdin.read().split('\\n')[0].split())\n"
+        "sys.exit(0 if abs(a) <= 10**18 and abs(b) <= 10**18 else 1)\n"
+    )
+    ctx = TaskContext(task=Task.load(EXAMPLE), workdir=tmp_path, samples=[("1 2\n", "3\n")])
+    hard, problem = Analyzer(FakeLLM([]))._validator_problem(
+        Solution.from_code(lenient, ".py", name="v.py"), ctx
+    )
+    assert not hard and "1 2 3" in problem

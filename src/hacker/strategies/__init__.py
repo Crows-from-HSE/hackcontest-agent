@@ -17,6 +17,7 @@ Order is cheap → expensive (research/prompt-recipes.md, «Порядок вы�
     direct    bug hypothesis → test program, feedback    1–3 calls
     tl        worst-case input for the time limit       1 call
     max       generator "max" profile (TL/RE)            0 extra LLM calls
+    stress-more  stress past 60 seeds until the budget ends  0 LLM calls
 
 Free strategies ahead of an LLM one stop at (1 - Budget.llm_reserve) of the pair budget,
 so the LLM strategies always get their turn (#75).
@@ -25,7 +26,7 @@ so the LLM strategies always get their turn (#75).
 from __future__ import annotations
 
 from hacker.strategies.base import Session, Strategy
-from hacker.strategies.basic import MaxStress, Mutate, Samples, SlowProbe, Stress
+from hacker.strategies.basic import MaxStress, Mutate, Samples, SlowProbe, Stress, StressMore
 from hacker.strategies.llm import DiffGen, Direct, Naive, Targeted, TimeLimit
 
 ALL: dict[str, type[Strategy]] = {
@@ -38,6 +39,7 @@ ALL: dict[str, type[Strategy]] = {
     "diff-gen": DiffGen,
     "tl": TimeLimit,
     "max": MaxStress,
+    "stress-more": StressMore,
     "naive": Naive,  # baseline only, not in the default order
 }
 # diff-gen after mutate, not before: on a local 7B a call takes minutes, and mutate gives
@@ -52,11 +54,12 @@ DEFAULT_ORDER = [
     "direct",
     "tl",
     "max",
+    "stress-more",
 ]
 PRESETS = {
     # No LLM calls per pair: on qwen 7B every graded hack came from these (LOG №8),
     # while targeted/direct/tl spent 102 calls for nothing.
-    "free": ["samples", "stress", "slow-probe", "mutate", "max"],
+    "free": ["samples", "stress", "slow-probe", "mutate", "max", "stress-more"],
     "default": DEFAULT_ORDER,
 }
 

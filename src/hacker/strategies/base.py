@@ -204,6 +204,7 @@ class Session:
         )
         if not res.is_counter_test and res.valid:
             self._remember_suspect(test, res)
+            self._remember_slow(test, res)
         if res.is_counter_test:
             self.found, self.found_test, self.found_by = res, test, origin
             ctx.shared_hacks.append(test)  # list.append is atomic: siblings pick it up
@@ -249,6 +250,24 @@ class Session:
                 self.suspects.sort()
                 del self.suspects[5:]
                 return
+
+    # A test on which the solution is far slower than the reference: our machine may be
+    # faster than the judge's (27.11: an O(min(A, B)) loop ran 0.45 s here, TL counts above
+    # 4 s there). Not provable locally, but a better fallback guess than none.
+    SLOW_SHARE = 0.1  # of the time limit
+    SLOW_RATIO = 20.0  # times the reference
+
+    def _remember_slow(self, test: str, res: JudgeResult) -> None:
+        w, r = res.wrong, res.ref
+        if not self.ctx.oracle_is_reference or w is None or r is None or not (w.ok and r.ok):
+            return
+        tl = self.ctx.task.time_limit
+        if w.time < self.SLOW_SHARE * tl or w.time < self.SLOW_RATIO * max(r.time, 0.01):
+            return
+        why = f"slow: {w.time:.2f} s vs reference {r.time:.2f} s (TL {tl:g} s)"
+        self.suspects.append((2, -round(w.time * 1000), test, why))  # slowest first
+        self.suspects.sort()
+        del self.suspects[5:]
 
     def best_suspect(self) -> tuple[str, str] | None:
         for _prio, _order, test, why in self.suspects:
