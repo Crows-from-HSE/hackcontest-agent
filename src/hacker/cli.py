@@ -2,6 +2,7 @@
 
 hacker solve TASKS [--out answers] [--task-parallel N] [--resume]  contest: tests for every pair
 hacker contest [--strategies free] [--rounds 2] [--dry-run]      download, solve, submit
+hacker watch [--mine 2,3,6,7]                                    contest progress screen
 hacker import SRC --out contest                                    organizers' files → task folders
 hacker eval TASKS_ROOT --name NAME [--strategies a,b] [--limit N]  offline metric
 hacker report RUN [RUN ...]                                        compare eval runs
@@ -137,6 +138,15 @@ def _cmd_contest(args: argparse.Namespace) -> None:
         print(json.dumps(llm.stats.as_dict()))
     except (ContestError, OSError, ValueError, KeyError, TypeError) as exc:
         raise SystemExit(f"hacker contest: {exc}") from exc
+
+
+def _cmd_watch(args: argparse.Namespace) -> None:
+    from hacker.watch import watch
+
+    try:
+        watch(set(filter(None, args.mine.split(","))), args.every, args.log)
+    except KeyboardInterrupt:
+        pass
 
 
 def _cmd_eval(args: argparse.Namespace) -> None:
@@ -321,6 +331,14 @@ def main(argv: list[str] | None = None) -> None:
     _solve_args(contest)
     _agent_args(contest, online=True)
     contest.set_defaults(func=_cmd_contest, use_reference=True)
+
+    w = sub.add_parser("watch", help="judge table, our uploads and agent events, refreshed")
+    w.add_argument("--mine", default="", help="our task numbers to mark, e.g. 2,3,6,7")
+    w.add_argument("--every", type=float, default=20, help="refresh period, s (0: once)")
+    w.add_argument(
+        "--log", type=Path, help="agent log (default: latest experiments/runs/contest-*.log)"
+    )
+    w.set_defaults(func=_cmd_watch)
 
     ev = sub.add_parser("eval", help="offline metric on a task set")
     ev.add_argument("tasks", type=Path)

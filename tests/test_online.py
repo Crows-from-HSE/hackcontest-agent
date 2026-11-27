@@ -305,3 +305,29 @@ def test_rounds_attack_only_unhacked_pairs_and_skip_rejected_tests(tmp_path):
     assert seen[1][0] == ["wrong_7-2.py"]
     assert seen[1][1] == {"7/wrong_7-2.py": frozenset({test_digest("1\n")})}
     assert api.uploads == [["7-1.in", "7-2.in"], ["7-2.in"]]
+
+
+def test_watch_shows_the_local_run_per_pair():
+    import re
+
+    from hacker.watch import parse_log, render
+
+    log = [
+        "=== round 1: 3 pairs left, 1 hacked (judge)",
+        "[2] validator: True trusted=True strict=True",
+        "[2] checker: tokens",
+        "[2] wrong_2-2.cpp: HACKED by stress:tiny (WA) — 2 candidates, 0 LLM calls, 0.79s",
+        "[2] wrong_2-3.cpp: not hacked — 9 candidates, 1 LLM calls, 300.5s",
+        "Submitted x/tests-1.zip (2-2): {}",
+    ]
+    progress = {
+        "pending_submissions": [],
+        "results": {"2-1": "HACKED", "2-2": [], "2-3": ["NOT_HACKED"], "2-4": [], "3-1": []},
+    }
+    screen = re.sub(r"\033\[[0-9;]*m", "", render(progress, {"2", "3"}, parse_log(log), None))
+    assert "Раунд 1" in screen and "валидатор строгий, проверщик tokens" in screen
+    assert "2-1  засчитан судьёй раньше" in screen
+    assert "2-2  найден: stress:tiny (WA, 1 с)  → отправлено" in screen
+    assert "2-3  не найден за 300 с  судья: не засчитан" in screen
+    assert "2-4  ищет" in screen and "3-1  в очереди" in screen
+    assert "Команда: 1 из 5   наши: 1 из 5" in screen
