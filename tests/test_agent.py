@@ -1084,3 +1084,11 @@ def test_close_to_the_limit_and_slower_than_the_reference_is_a_suspect(tmp_path)
     s.SLOW_RATIO = 1000.0  # only the "near the limit" rule can fire
     res = s.check("7\n", "max")
     assert not res.is_counter_test and s.best_suspect()[1].startswith("slow: ")
+
+
+def test_detects_a_polynomial_hash_with_a_small_modulus():
+    # contest 27.11, wrong_3-4: prefixes compared by hash mod 99733
+    code = "h.push_back(((7727 * hashes[i].back()) + s[j]) % 99733);"
+    names = [a.name for a in detect(code, "cpp")]
+    assert "hash_collision" in names
+    assert "hash_collision" not in [a.name for a in detect("x = (a * b) % 1000000007;", "cpp")]

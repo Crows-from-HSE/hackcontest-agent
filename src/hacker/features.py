@@ -70,6 +70,21 @@ def detect(code: str, lang: str, statement: str = "") -> list[Attack]:
                     "every key falls in the same bucket — the solution degrades to O(n^2) and TLs.",
                 )
             )
+        small_mod = [int(m) for m in re.findall(r"%\s*\(?\s*(\d{3,7})\b", src) if int(m) < 10**7]
+        if small_mod and re.search(r"hash", src, re.I):
+            attacks.append(
+                Attack(
+                    "hash_collision",
+                    f"Weak string hash: the code compares strings/prefixes by a polynomial hash "
+                    f"modulo {max(small_mod)} (too small: collisions are easy). Write a program "
+                    "that reimplements EXACTLY the same hash (same base, modulus, character codes, "
+                    "order), generates random strings over the allowed alphabet until two "
+                    "different ones (or two different prefixes of the needed length) get equal "
+                    "hashes (birthday paradox: a few thousand tries), then prints an input where "
+                    "the solution treats them as equal — e.g. both as names/strings whose common "
+                    "prefix or equality decides the answer.",
+                )
+            )
         if re.search(r"\b(double|float|long double)\b|sqrt|pow\s*\(", src):
             attacks.append(
                 Attack(
