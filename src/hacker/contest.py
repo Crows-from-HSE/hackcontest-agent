@@ -12,8 +12,10 @@ Tasks run in parallel (`task_parallel`) and are resumable: a task is finished on
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
+import zipfile
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -162,3 +164,48 @@ def format_summary(summary: dict) -> str:
             "\nFAILED (rerun with --only after a fix): " + ", ".join(summary["failed_tasks"])
         )
     return "\n".join(lines)
+
+
+ZIP_LIMIT = 15 * 2**20  # upload limit of the contest system
+_SUBMIT_NAME = re.compile(r"\d+-\d+\.in")
+
+
+def pack_answers(
+    answers_dir: Path, out_zip: Path, verified_only: bool = False
+) -> tuple[list[str], list[str]]:
+    """Pack `<answers_dir>/<task>/wrong_*.txt` into a flat ZIP of `<task>-<sol>.in` files.
+
+    The contest system takes only names like `4-1.in` (task 4, solution 1): any other name
+    is skipped, not uploaded, so one bad file cannot spoil the archive. Unverified guesses
+    are packed too unless `verified_only`: a failed test costs nothing. Returns the packed
+    names and the reasons for skipped files.
+    """
+    answers_dir = Path(answers_dir)
+    out_zip = Path(out_zip)
+    out_zip.parent.mkdir(parents=True, exist_ok=True)
+    packed: list[str] = []
+    skipped: list[str] = []
+    with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for task_dir in sorted(p for p in answers_dir.iterdir() if p.is_dir()):
+            verified_map: dict[str, bool] = {}
+            report_path = task_dir / "report.json"
+            if report_path.exists():
+                data = json.loads(report_path.read_text(encoding="utf-8"))
+                for r in data.get("results", []):
+                    verified_map[Path(r["wrong"]).stem] = bool(r.get("verified"))
+            for txt in sorted(task_dir.glob("*.txt")):
+                if verified_only and not verified_map.get(txt.stem, False):
+                    continue
+                stem = txt.stem.removeprefix("wrong_")
+                arcname = (
+                    f"{stem}.in" if re.fullmatch(r"\d+-\d+", stem) else f"{task_dir.name}-{stem}.in"
+                )
+                if not _SUBMIT_NAME.fullmatch(arcname):
+                    skipped.append(f"{task_dir.name}/{txt.name}: {arcname} is not <task>-<sol>.in")
+                    continue
+                if arcname in packed:
+                    skipped.append(f"{task_dir.name}/{txt.name}: {arcname} already packed")
+                    continue
+                zf.writestr(arcname, txt.read_text(encoding="utf-8").replace("\r\n", "\n"))
+                packed.append(arcname)
+    return packed, skipped

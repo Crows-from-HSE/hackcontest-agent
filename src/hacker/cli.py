@@ -103,6 +103,8 @@ def _cmd_import(args: argparse.Namespace) -> None:
         tl = t.meta.get("time_limit", "? (default 2 s, check meta.json)")
         samples = len(parse_samples(t.statement))
         print(f"{d}: {len(t.wrongs)} solutions, {samples} samples, time limit {tl}")
+        if t.reference is not None:
+            print(f"  reference: {t.reference.name} (run with --use-reference)")
         if not samples:
             # Without samples the brute forces and the validator cannot be verified.
             print(f"  WARNING: no samples found — check {d / 'statement.md'} (rehearsal, LOG №33)")
@@ -140,6 +142,18 @@ def _cmd_fetch(args: argparse.Namespace) -> None:
     results = build(args.split, Path(args.out), cfg)
     ok = sum(r["status"] == "ok" for r in results)
     print(f"built {ok} tasks into {args.out} (looked at {len(results)} problems)")
+
+
+def _cmd_pack(args: argparse.Namespace) -> None:
+    from hacker.contest import ZIP_LIMIT, pack_answers
+
+    packed, skipped = pack_answers(args.answers, args.out, verified_only=args.verified_only)
+    print(f"packed {len(packed)} tests into {args.out}: {', '.join(packed)}")
+    for why in skipped:
+        print(f"  WARNING: skipped {why}")
+    size = args.out.stat().st_size
+    if size > ZIP_LIMIT:
+        print(f"  WARNING: {size / 2**20:.1f} MiB > 15 MiB upload limit: split by --only tasks")
 
 
 def _agent_args(p: argparse.ArgumentParser) -> None:
@@ -241,6 +255,12 @@ def main(argv: list[str] | None = None) -> None:
     fetch.add_argument("--max-problems", type=int, default=40)
     fetch.add_argument("--max-wrong", type=int, default=5)
     fetch.set_defaults(func=_cmd_fetch)
+
+    pack = sub.add_parser("pack", help="pack answers/<task>/*.txt into a flat contest ZIP")
+    pack.add_argument("answers", type=Path, help="answers directory from `hacker solve`")
+    pack.add_argument("--out", type=Path, default=Path("submit.zip"))
+    pack.add_argument("--verified-only", action="store_true", help="skip unverified guesses")
+    pack.set_defaults(func=_cmd_pack)
 
     args = parser.parse_args(argv)
     from hacker.runner import install_signal_handlers

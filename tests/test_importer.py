@@ -102,3 +102,30 @@ def test_more_time_limit_wordings():
     assert parse_time_limit("Лимит времени: 2 с") == 2.0
     assert parse_time_limit("TL: 500 ms") == 0.5
     assert parse_time_limit("Ограничение по времени — 1500 миллисекунд") == 1.5
+
+
+def test_import_separates_author_reference_solution(tmp_path):
+    src = tmp_path / "2"
+    src.mkdir()
+    (src / "statement.md").write_text("GCD.\n\nInput\n\n1 2\n\nOutput\n\n1\n", encoding="utf-8")
+    (src / "2-correct.cpp").write_text("// author\nint main(){}\n", encoding="utf-8")
+    (src / "2-1.cpp").write_text("// wrong1\nint main(){}\n", encoding="utf-8")
+    (src / "2-2.py").write_text("print(1)\n", encoding="utf-8")
+
+    out_dir = import_path(src, tmp_path / "contest")[0]
+    task = load_tasks(out_dir)[0]
+    assert task.reference is not None and task.reference.name == "ref.cpp"
+    assert [w.name for w in task.wrongs] == ["wrong_2-1.cpp", "wrong_2-2.py"]
+
+
+def test_import_second_reference_is_not_a_wrong_solution(tmp_path):
+    src = tmp_path / "3"
+    src.mkdir()
+    (src / "statement.md").write_text("Sum.\n", encoding="utf-8")
+    (src / "3-correct.cpp").write_text("int main(){}\n", encoding="utf-8")
+    (src / "3-correct.py").write_text("print(0)\n", encoding="utf-8")
+    (src / "3-1.py").write_text("print(1)\n", encoding="utf-8")
+
+    task = load_tasks(import_path(src, tmp_path / "contest")[0])[0]
+    assert task.reference.name == "ref.cpp"
+    assert [w.name for w in task.wrongs] == ["wrong_3-1.py"]

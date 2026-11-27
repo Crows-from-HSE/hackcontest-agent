@@ -139,6 +139,13 @@ def _safe(name: str) -> str:
     return re.sub(r"[^\w.-]+", "_", name, flags=re.UNICODE).strip("_") or "x"
 
 
+def _is_reference_name(fname: str) -> bool:
+    stem = Path(fname).stem.lower()
+    return stem in {"ref", "reference", "author", "correct", "ok", "solution"} or stem.endswith(
+        ("-correct", "_correct")
+    )
+
+
 def _pick_statement(files: list[Path]) -> Path | None:
     candidates = [f for f in files if f.suffix.lower() in STATEMENT_SUFFIXES]
     for stem in ("statement", "problem", "condition", "условие"):
@@ -175,9 +182,17 @@ def import_problem(src: Path, out_root: Path, name: str | None = None) -> Path:
     task_dir = out_root / _safe(name or (src.name if src.is_dir() else src.stem))
     task_dir.mkdir(parents=True, exist_ok=True)
     (task_dir / "statement.md").write_text(statement, encoding="utf-8")
+    ref_written = False
     for fname, code in solutions:
         stem, suffix = Path(fname).stem, Path(fname).suffix.lower()
-        target = f"wrong_{_safe(stem)}{suffix}"
+        if _is_reference_name(fname) and suffix in SOLUTION_SUFFIXES:
+            if ref_written:  # a second author solution: not a wrong one to hack
+                meta.setdefault("extra_references", []).append(fname)
+                continue
+            target = f"ref{suffix}"
+            ref_written = True
+        else:
+            target = f"wrong_{_safe(stem)}{suffix}"
         (task_dir / target).write_text(code, encoding="utf-8")
         meta["source_files"][target] = fname
     if "time_limit" not in meta:
