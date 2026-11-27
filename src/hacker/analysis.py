@@ -307,6 +307,7 @@ class Analyzer:
         check: Callable[[str], tuple[str, str | None]],
         attempts: int,
         fix: Callable[[str, str], str],
+        soft_after: int = 1,
     ) -> tuple[str | None, str | None]:
         """Ask for code until `check(code)` returns ("ok", None).
 
@@ -342,7 +343,7 @@ class Analyzer:
                 return code, "ok"
             if status == "soft":
                 soft = code
-                if attempt >= 1:
+                if attempt >= soft_after:
                     break
         if soft is not None:
             return soft, "soft"
@@ -594,6 +595,9 @@ class Analyzer:
             lambda problem, code: (
                 f"Your generator is wrong: {problem}\nFix it. Answer with one ```python block."
             ),
+            # A broken "max" profile loses every TL hack (27.11, task 3: duplicate names in
+            # max): keep fixing it with all attempts before settling for fewer profiles.
+            soft_after=attempts - 1,
         )
         if code is None:
             ctx.notes.append("no working generator")
