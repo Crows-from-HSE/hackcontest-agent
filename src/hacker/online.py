@@ -30,7 +30,7 @@ from hacker.strategies.base import test_digest
 from hacker.task import SOURCE_SUFFIXES, Task
 
 # Guesses are unverified: a big one would burn the team's storage for a long shot.
-GUESS_MAX_BYTES = 1 << 20
+GUESS_MAX_BYTES = 4 << 20  # 27.11, wrong_3-2: the slow test is 2 MB; storage is guarded separately
 # Uploads kept for the operator's manual submissions, share of storage we may fill.
 RESERVE_UPLOADS = 20
 STORAGE_SHARE = 0.9
