@@ -238,3 +238,20 @@ def test_real_tl_survives_the_margin():
     hang = py("while True:\n    pass\n", "hang.py")
     res = judge("1\n", ref, hang, ACCEPT, time_limit=0.5, confirm_all=True, tl_margin=1.5)
     assert res.is_counter_test and res.reason == "TL"
+
+
+def test_cpp_fallback_adds_common_includes(tmp_path, monkeypatch):
+    from hacker import runner
+
+    src = tmp_path / "a.cpp"
+    src.write_text("int main(){int32_t x=INT_MAX;memset(&x,0,4);}\n", encoding="utf-8")
+    seen = []
+
+    def fake_compile(self, flags, libs=()):
+        seen.append(list(flags))
+        return len(seen) > 1
+
+    monkeypatch.setattr(runner.Solution, "_compile", fake_compile)
+    assert runner.Solution(src).build()
+    assert "-include" not in seen[0]
+    assert seen[1][-7:] == [runner.CXX_FALLBACK_STD, *runner.CXX_FALLBACK_INCLUDES]

@@ -102,6 +102,9 @@ hacker report experiments/runs/*/
 
 # найти контр-тесты: одна задача или папка задач (день контеста — docs/contest-day.md)
 hacker solve tasks/example --out answers
+
+# онлайн-этап: скачать задачи, найти контр-тесты и отправить их (HACK_TOKEN в .env)
+hacker contest --strategies free
 ```
 
 Ключи и адрес модели кладём в `.env` (образец в `.env.example`). Сам `.env` не коммитим.

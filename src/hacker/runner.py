@@ -39,6 +39,9 @@ CXXFLAGS = os.environ.get("HACKER_CXXFLAGS", "-O2 -std=c++17").split()
 CC = os.environ.get("HACKER_CC", "gcc")
 # Retried when the default standard fails: wrong solutions may use C++20 or GNU extensions.
 CXX_FALLBACK_STD = os.environ.get("HACKER_CXX_FALLBACK_STD", "-std=gnu++20")
+# The judge's GCC pulls these in transitively; a local compiler may not (int32_t, INT_MAX,
+# memset "not declared"). Added on the fallback attempt only.
+CXX_FALLBACK_INCLUDES = ("-include", "cstdint", "-include", "climits", "-include", "cstring")
 JAVAC = os.environ.get("HACKER_JAVAC", "javac")
 JAVA = os.environ.get("HACKER_JAVA", "java")
 # Codeforces runs Java with a 64 MB stack: deep recursion must not crash only locally.
@@ -422,7 +425,7 @@ class Solution:
             flags = [CXX, *CXXFLAGS]
             if _needs_shim():
                 flags += ["-I", str(_shim_dir())]
-            return self._compile_with_fallback(flags, CXX_FALLBACK_STD)
+            return self._compile_with_fallback(flags, CXX_FALLBACK_STD, extra=CXX_FALLBACK_INCLUDES)
         if self.lang == "c":
             return self._compile_with_fallback([CC, "-O2", "-std=c11"], "-std=gnu11", ("-lm",))
         if self.lang == "java":
@@ -430,7 +433,11 @@ class Solution:
         raise ValueError(f"Unsupported language: {self.lang}")
 
     def _compile_with_fallback(
-        self, flags: list[str], fallback_std: str, libs: tuple[str, ...] = ()
+        self,
+        flags: list[str],
+        fallback_std: str,
+        libs: tuple[str, ...] = (),
+        extra: tuple[str, ...] = (),
     ) -> bool:
         """Default standard first (what the measurements ran with), then the fallback one:
         a wrong solution written for C++20 or with GNU extensions must still be hackable."""
@@ -443,7 +450,7 @@ class Solution:
             or first_error.startswith(("compilation timed out", "compiler not available"))
         ):
             return False
-        retry = [f for f in flags if not f.startswith("-std=")] + [fallback_std]
+        retry = [f for f in flags if not f.startswith("-std=")] + [fallback_std, *extra]
         self.compile_error = None
         if self._compile(retry, libs):
             return True

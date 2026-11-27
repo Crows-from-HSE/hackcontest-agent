@@ -1,6 +1,7 @@
 """Command-line entry point.
 
 hacker solve TASKS [--out answers] [--task-parallel N] [--resume]  contest: tests for every pair
+hacker contest [--out data/contest] [--dry-run]                   download, solve and submit
 hacker import SRC --out contest                                    organizers' files → task folders
 hacker eval TASKS_ROOT --name NAME [--strategies a,b] [--limit N]  offline metric
 hacker report RUN [RUN ...]                                        compare eval runs
@@ -14,9 +15,13 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from hacker.judge import judge, program_validator
 from hacker.runner import Solution
+
+if TYPE_CHECKING:
+    from hacker.llm import LLM
 
 
 def _cmd_check(args: argparse.Namespace) -> None:
@@ -28,7 +33,7 @@ def _cmd_check(args: argparse.Namespace) -> None:
     print(result.summary())
 
 
-def _agent(args: argparse.Namespace):
+def _agent(args: argparse.Namespace, llm: LLM | None = None):
     from hacker.agent import Agent
     from hacker.llm import LLM
     from hacker.strategies import resolve_strategies
@@ -39,7 +44,7 @@ def _agent(args: argparse.Namespace):
         llm_calls=args.llm_budget, seconds=args.time_budget, llm_reserve=args.llm_reserve
     )
     return Agent(
-        LLM.from_env(),
+        LLM.from_env() if llm is None else llm,
         strategies=strategies,
         budget=budget,
         use_reference=args.use_reference,
@@ -69,6 +74,48 @@ def _cmd_solve(args: argparse.Namespace) -> None:
     print("\n" + format_summary(summary))
     print(f"\nsummary: {Path(args.out) / 'summary.json'}")
     print(json.dumps(agent.llm.stats.as_dict()))
+
+
+def _cmd_contest(args: argparse.Namespace) -> None:
+    from dataclasses import replace
+
+    from hacker.contest import format_summary, solve_all
+    from hacker.contest_api import CONTEST_MODEL, ContestAPI, ContestError
+    from hacker.llm import LLM, LLMConfig
+    from hacker.online import download_tasks, pack_answers, read_catalogue, submit_answers
+
+    try:
+        cfg = LLMConfig.from_env()
+        api = ContestAPI.from_env()
+        catalogue, limits, run = read_catalogue(api, args.out)
+        if args.only:
+            groups = set(args.only.split(","))
+            unknown = groups - {target.group for target in catalogue}
+            if unknown:
+                raise ContestError(f"Unknown task groups: {', '.join(sorted(unknown))}")
+            catalogue = [target for target in catalogue if target.group in groups]
+
+        print(f"Contest workspace: {run}", flush=True)
+        tasks = download_tasks(api, catalogue, run / "tasks")
+        llm = LLM(replace(cfg, base_url=f"{api.origin}/v1", api_key=api.token, model=CONTEST_MODEL))
+        args.workdir = args.workdir or run / "work"
+        agent = _agent(args, llm=llm)
+        answers = run / "answers"
+        summary = solve_all(
+            agent,
+            tasks,
+            answers,
+            task_parallel=args.task_parallel,
+            resume=args.resume,
+            deadline=args.deadline * 60 if args.deadline else None,
+        )
+        print("\n" + format_summary(summary))
+        archives = pack_answers(
+            catalogue, summary, answers, run, limits, verified_only=args.verified_only
+        )
+        submit_answers(api, archives, run, limits.interval, args.dry_run)
+    except (ContestError, OSError, ValueError, KeyError, TypeError) as exc:
+        raise SystemExit(f"hacker contest: {exc}") from exc
 
 
 def _cmd_eval(args: argparse.Namespace) -> None:
@@ -156,7 +203,7 @@ def _cmd_pack(args: argparse.Namespace) -> None:
         print(f"  WARNING: {size / 2**20:.1f} MiB > 15 MiB upload limit: split by --only tasks")
 
 
-def _agent_args(p: argparse.ArgumentParser) -> None:
+def _agent_args(p: argparse.ArgumentParser, online: bool = False) -> None:
     p.add_argument(
         "--strategies",
         help='comma-separated or a preset: "free" (no LLM per pair), "default"',
@@ -170,12 +217,17 @@ def _agent_args(p: argparse.ArgumentParser) -> None:
         help="share of --time-budget kept for LLM strategies (0: free ones may use it all)",
     )
     p.add_argument(
-        "--use-reference",
-        action="store_true",
-        help="let the agent use ref.* as oracle (default: contest-like, no reference)",
+        "--workdir",
+        default=None if online else ".cache/work",
+        help="generated validators/brutes/gens",
     )
-    p.add_argument("--workdir", default=".cache/work", help="generated validators/brutes/gens")
     p.add_argument("--no-peers", action="store_true", help="ablation: no PeerOracle")
+    if not online:  # `hacker contest` always uses the author solution it downloads
+        p.add_argument(
+            "--use-reference",
+            action="store_true",
+            help="let the agent use ref.* as oracle (default: contest-like, no reference)",
+        )
     p.add_argument(
         "--no-fallback",
         action="store_true",
@@ -185,6 +237,19 @@ def _agent_args(p: argparse.ArgumentParser) -> None:
         "--peer-fallback",
         action="store_true",
         help="when the brute force times out, judge the test by peers (off: no gain on hard-25)",
+    )
+
+
+def _solve_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--only", help="comma-separated task names")
+    p.add_argument("--task-parallel", type=int, default=1, help="tasks solved at once")
+    p.add_argument(
+        "--resume",
+        action="store_true",
+        help="skip tasks with saved reports (after a crash or reboot)",
+    )
+    p.add_argument(
+        "--deadline", type=float, default=0, help="minutes: do not start tasks after this"
     )
 
 
@@ -203,18 +268,21 @@ def main(argv: list[str] | None = None) -> None:
     solve = sub.add_parser("solve", help="find counter-tests for every wrong solution of a task")
     solve.add_argument("task", type=Path, help="task folder or folder of tasks")
     solve.add_argument("--out", default="answers")
-    solve.add_argument("--only", help="comma-separated task names")
-    solve.add_argument("--task-parallel", type=int, default=1, help="tasks solved at once")
-    solve.add_argument(
-        "--resume",
-        action="store_true",
-        help="skip tasks that already have <out>/<task>/report.json (after a crash or reboot)",
-    )
-    solve.add_argument(
-        "--deadline", type=float, default=0, help="minutes: do not start tasks after this"
-    )
+    _solve_args(solve)
     _agent_args(solve)
     solve.set_defaults(func=_cmd_solve)
+
+    contest = sub.add_parser("contest", help="download, solve, pack and submit contest tests")
+    contest.add_argument("--out", type=Path, default=Path("data/contest"))
+    contest.add_argument("--dry-run", action="store_true", help="prepare files without uploading")
+    contest.add_argument(
+        "--verified-only",
+        action="store_true",
+        help="do not upload fallback guesses (they cost nothing on this judge)",
+    )
+    _solve_args(contest)
+    _agent_args(contest, online=True)
+    contest.set_defaults(func=_cmd_contest, use_reference=True)
 
     ev = sub.add_parser("eval", help="offline metric on a task set")
     ev.add_argument("tasks", type=Path)
@@ -266,7 +334,7 @@ def main(argv: list[str] | None = None) -> None:
     from hacker.runner import install_signal_handlers
 
     install_signal_handlers()
-    if args.cmd in ("eval", "solve"):
+    if args.cmd in ("eval", "solve", "contest"):
         from hacker.awake import keep_awake
 
         print(f"keep-awake: {keep_awake()}", flush=True)

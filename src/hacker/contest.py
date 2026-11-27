@@ -17,9 +17,10 @@ import threading
 import time
 import zipfile
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import BinaryIO
 
 from hacker.agent import Agent
 from hacker.task import Task
@@ -170,6 +171,15 @@ ZIP_LIMIT = 15 * 2**20  # upload limit of the contest system
 _SUBMIT_NAME = re.compile(r"\d+-\d+\.in")
 
 
+def write_submission_zip(out: Path | BinaryIO, entries: Iterable[tuple[str, bytes]]) -> None:
+    """Стабильные метки времени сохраняют ключ повторной отправки."""
+    with zipfile.ZipFile(out, "w") as archive:
+        for filename, contents in entries:
+            archive.writestr(
+                zipfile.ZipInfo(filename), contents, compress_type=zipfile.ZIP_DEFLATED
+            )
+
+
 def pack_answers(
     answers_dir: Path, out_zip: Path, verified_only: bool = False
 ) -> tuple[list[str], list[str]]:
@@ -185,7 +195,8 @@ def pack_answers(
     out_zip.parent.mkdir(parents=True, exist_ok=True)
     packed: list[str] = []
     skipped: list[str] = []
-    with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+
+    def entries() -> Iterator[tuple[str, bytes]]:
         for task_dir in sorted(p for p in answers_dir.iterdir() if p.is_dir()):
             verified_map: dict[str, bool] = {}
             report_path = task_dir / "report.json"
@@ -206,6 +217,8 @@ def pack_answers(
                 if arcname in packed:
                     skipped.append(f"{task_dir.name}/{txt.name}: {arcname} already packed")
                     continue
-                zf.writestr(arcname, txt.read_text(encoding="utf-8").replace("\r\n", "\n"))
                 packed.append(arcname)
+                yield arcname, txt.read_text(encoding="utf-8").encode("utf-8")
+
+    write_submission_zip(out_zip, entries())
     return packed, skipped
