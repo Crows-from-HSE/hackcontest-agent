@@ -27,8 +27,13 @@ SOURCE_SUFFIXES = tuple(LANGS)
 ANY_ANSWER_RE = re.compile(
     r"print any|output any|any of them|any such|any one of|"
     r"(multiple|several|many) (possible |valid |correct |optimal )?(solutions|answers)|"
-    r"любой из|выведите любое|выведите любой|несколько (возможных |правильных )?(ответов|решений)",
+    r"люб(ой|ое|ую|ого|ая|ые) из|(выведите|выведи|напечатайте|выдайте|вывести) люб\w*|"
+    r"несколько (возможных |правильных |оптимальных )?(ответов|решений|способов|вариантов)",
     re.I,
+)
+# Answers compared with a tolerance: not "several answers", but not exact tokens either.
+PRECISION_RE = re.compile(
+    r"точност|погрешност|precision|absolute or relative|relative error|absolute error", re.I
 )
 
 
