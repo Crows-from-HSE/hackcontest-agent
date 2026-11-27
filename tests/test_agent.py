@@ -1144,3 +1144,11 @@ def test_tl_attack_gets_feedback_and_tries_again(tmp_path):
     assert len(s.llm.prompts) == 2
     assert "violates the constraints" in s.llm.prompts[1][-1]["content"]
     assert "The goal is time" in s.llm.prompts[1][-1]["content"]
+
+
+def test_feedback_shows_why_the_test_program_failed(tmp_path):
+    from hacker.strategies.llm import _try_program
+
+    s = _ref_session(tmp_path, "print(input())\n")
+    test, res = _try_program(s, "```python\nprint(r_star)\n```", "tl")
+    assert test is None and "NameError" in s.feedback(res, test)

@@ -18,7 +18,11 @@ def _code(s: Session) -> str:
 
 def _try_program(s: Session, answer: str, origin: str):
     program = extract_code(answer, "python")
-    test = run_program(program, f"{origin}.py") if program else None
+    errors: list[str] = []
+    test = run_program(program, f"{origin}.py", errors=errors) if program else None
+    # Shown to the model by Session.feedback: "crashed" without the traceback was not
+    # enough to fix a NameError (27.11, tl on task 9).
+    s.program_error = errors[-1] if errors else (None if program else "no ```python block")
     return test, s.check(test, origin)
 
 

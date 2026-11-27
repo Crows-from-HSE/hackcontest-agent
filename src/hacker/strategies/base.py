@@ -66,6 +66,7 @@ class Session:
     # sha256 of tests the contest judge already rejected for this pair (`test_digest`):
     # never offered again, so the search goes on to another counter-test.
     rejected: frozenset[str] = frozenset()
+    program_error: str | None = None  # why the last LLM-written test program printed nothing
     _sibling_seen: int = 0
     _in_siblings: bool = False
 
@@ -370,7 +371,8 @@ class Session:
     def feedback(self, res: JudgeResult | None, test: str | None) -> str:
         """Human-readable judge report for the LLM feedback loop."""
         if test is None:
-            return "the program did not print a test (it crashed or printed nothing)"
+            why = f":\n{self.program_error}" if self.program_error else ""
+            return f"the program did not print a test (it crashed or printed nothing){why}"
         if res is None:
             return "the test was empty, too big or a duplicate of a previous one"
         if res.valid is False:
