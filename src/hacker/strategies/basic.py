@@ -53,11 +53,17 @@ class StressMore(Stress):
         self.first = first
 
     def run(self, s: Session) -> None:
-        if s.ctx.generator is None:
+        ctx = s.ctx
+        if ctx.generator is None:
             return
+        profiles = tuple(self.profiles)
+        # The reference is exact at any size, so maximum inputs are fair stress too
+        # (27.11, wrong_6-1: 15 of 2000 "max" inputs fail, 0 of 3000 "small" ones).
+        if ctx.oracle_is_reference and (not ctx.gen_profiles or "max" in ctx.gen_profiles):
+            profiles += ("max",)
         for seed in range(self.first, self.seeds + 1):
-            for profile in self.profiles:
-                s.check(s.ctx.generate(seed, profile), f"{self.name}:{profile}")
+            for profile in profiles:
+                s.check(ctx.generate(seed, profile), f"{self.name}:{profile}")
                 if s.out_of_budget() or s.found is not None:
                     return
 

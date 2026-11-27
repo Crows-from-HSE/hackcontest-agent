@@ -1066,3 +1066,13 @@ def test_judge_accepted_output_repairs_the_checker(tmp_path):
     Analyzer(llm).build_checker(ctx)
     assert ctx.answer_unique and ctx.checker("1\n", "5\n", "7\n")
     assert "official judge ACCEPTED" in llm.prompts[-1][-1]["content"]
+
+
+def test_stress_more_uses_max_inputs_when_the_reference_is_the_oracle(tmp_path):
+    from hacker.strategies.basic import StressMore
+
+    s = _ref_session(tmp_path, "x = input()\nprint(0 if x.startswith('max') else x)\n")
+    s.ctx.generator = object()
+    s.ctx.generate = lambda seed, profile: f"{profile}{seed}\n"
+    StressMore(profiles=("small",)).run(s)
+    assert s.found is not None and s.found_by == "stress-more:max"
