@@ -1089,8 +1089,8 @@ def test_close_to_the_limit_and_slower_than_the_reference_is_a_suspect(tmp_path)
 def test_detects_a_polynomial_hash_with_a_small_modulus():
     # contest 27.11, wrong_3-4: prefixes compared by hash mod 99733
     code = "h.push_back(((7727 * hashes[i].back()) + s[j]) % 99733);"
-    names = [a.name for a in detect(code, "cpp")]
-    assert "hash_collision" in names
+    names = [a.name for a in detect("std::unordered_map<int,int> m; int x;\n" + code, "cpp")]
+    assert names[0] == "hash_collision" and "anti_hash" in names
     assert "hash_collision" not in [a.name for a in detect("x = (a * b) % 1000000007;", "cpp")]
 
 

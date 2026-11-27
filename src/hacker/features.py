@@ -172,6 +172,9 @@ def detect(code: str, lang: str, statement: str = "") -> list[Attack]:
                 "value pattern that avoids early breaks to exceed the time limit.",
             )
         )
+    # The most specific signal first: with a small LLM budget it must not wait behind
+    # generic attacks (27.11, wrong_3-4: 3 calls went to overflow/anti_hash/recursion).
+    attacks.sort(key=lambda a: a.name != "hash_collision")
     return attacks
 
 
