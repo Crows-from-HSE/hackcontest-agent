@@ -272,12 +272,16 @@ def test_rounds_attack_only_unhacked_pairs_and_skip_rejected_tests(tmp_path):
             return {"submission_id": f"s{len(self.uploads)}"}
 
     seen = []
+    import types
 
     class Agent:
         rejected = {}
 
+        def __init__(self):
+            self.analyzer = types.SimpleNamespace(judge_accepted={})
+
         def solve(self, task, out_dir=None, only=None):
-            seen.append((sorted(only), dict(self.rejected)))
+            seen.append((sorted(only), dict(self.rejected), self.analyzer.judge_accepted))
             d = out_dir / task.name
             d.mkdir(parents=True, exist_ok=True)
             results = []
@@ -304,6 +308,8 @@ def test_rounds_attack_only_unhacked_pairs_and_skip_rejected_tests(tmp_path):
     # round 2: only 7-2, and the test the judge rejected is excluded from the search
     assert seen[1][0] == ["wrong_7-2.py"]
     assert seen[1][1] == {"7/wrong_7-2.py": frozenset({test_digest("1\n")})}
+    # the judge did not credit 7-2 on "1": a checker must accept wrong_7-2's output there
+    assert seen[0][2] == {} and seen[1][2] == {"7": [("1\n", root / "wrong_7-2.py")]}
     assert api.uploads == [["7-1.in", "7-2.in"], ["7-2.in"]]
 
 
