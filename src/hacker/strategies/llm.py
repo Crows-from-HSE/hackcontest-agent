@@ -40,6 +40,7 @@ class Direct:
             code=_code(s),
             hints=hints_text(attacks),
         )
+        prompt += prompts.TOOLKIT
         messages = [{"role": "user", "content": prompt}]
         for r in range(self.rounds):
             if not s.can_call_llm():
@@ -77,6 +78,7 @@ class Targeted:
                 lang=s.lang,
                 code=_code(s),
             )
+            prompt += prompts.TOOLKIT
             answer = s.chat([{"role": "user", "content": prompt}], tag=f"targeted:{attack.name}")
             _try_program(s, answer, f"targeted:{attack.name}")
             if s.found is not None:
@@ -103,6 +105,7 @@ class TimeLimit:
         prompt = prompts.TL_ATTACK.format(
             statement=s.ctx.task.statement, spec=s.ctx.spec_text, lang=s.lang, code=_code(s)
         )
+        prompt += prompts.TOOLKIT
         if s.slow_hint:
             spent, median, size = s.slow_hint
             prompt += prompts.TL_HINT.format(

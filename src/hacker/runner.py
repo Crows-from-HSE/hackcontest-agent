@@ -72,6 +72,10 @@ CHILD_ENV = {
     "PYTHONIOENCODING": "utf-8",
     "PYTHONUTF8": "1",
     "PYTHONINTMAXSTRDIGITS": "0",
+    # Programs written by the model may `import hacktools` (src/hacker/toolkit).
+    "PYTHONPATH": os.pathsep.join(
+        p for p in (str(Path(__file__).parent / "toolkit"), os.environ.get("PYTHONPATH")) if p
+    ),
 }
 
 SHIM_HEADER = """#pragma once
