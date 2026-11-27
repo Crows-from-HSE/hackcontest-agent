@@ -1038,3 +1038,31 @@ def test_validator_must_reject_extra_data_after_the_input(tmp_path):
         Solution.from_code(lenient, ".py", name="v.py"), ctx
     )
     assert not hard and "1 2 3" in problem
+
+
+def test_judge_accepted_output_repairs_the_checker(tmp_path):
+    from hacker.analysis import Analyzer, TaskContext
+    from hacker.task import Task as T
+
+    root = tmp_path / "t"
+    root.mkdir()
+    (root / "statement.md").write_text("Print any integer from 1 to 10.\n", encoding="utf-8")
+    (root / "ref.py").write_text("input()\nprint(5)\n", encoding="utf-8")
+    (root / "wrong_1.py").write_text("input()\nprint(7)\n", encoding="utf-8")
+    task = T.load(root)
+    strict = (  # compares with the jury answer: rejects the other correct answer 7
+        "```python\nimport sys\nout, ans = open(sys.argv[2]).read().split(), "
+        "open(sys.argv[3]).read().split()\nsys.exit(0 if out == ans else 1)\n```"
+    )
+    fixed = (
+        "```python\nimport sys\nt = open(sys.argv[2]).read().split()\n"
+        "sys.exit(0 if len(t) == 1 and t[0].isdigit() and 1 <= int(t[0]) <= 10 else 1)\n```"
+    )
+    llm = FakeLLM([strict, fixed])
+    (tmp_path / "w").mkdir()
+    ctx = TaskContext(task=task, workdir=tmp_path / "w", samples=[("1\n", "5\n")])
+    ctx.answer_unique = False
+    ctx.judge_accepted = [("1\n", root / "wrong_1.py")]
+    Analyzer(llm).build_checker(ctx)
+    assert ctx.answer_unique and ctx.checker("1\n", "5\n", "7\n")
+    assert "official judge ACCEPTED" in llm.prompts[-1][-1]["content"]

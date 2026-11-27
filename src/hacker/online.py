@@ -429,6 +429,29 @@ class Submitter:
             waited += step
 
 
+def sent_tests(run: Path, ledger: Ledger) -> dict[tuple[str, str], str]:
+    """(pair, sha256) → test text of every test this workspace really uploaded (the archives
+    stay in `submissions/`; the ledger says which of them went out)."""
+    found: dict[tuple[str, str], str] = {}
+    for path in sorted((run / "submissions").glob("*")):
+        try:
+            if path.suffix == ".zip":
+                with ZipFile(path) as files:
+                    members = [(n, files.read(n)) for n in files.namelist()]
+            elif path.suffix == ".in":
+                members = [(path.name, path.read_bytes())]
+            else:
+                continue
+        except (OSError, BadZipFile):
+            continue
+        for name, raw in members:
+            pair, test = name[:-3], normalize_test(raw.decode("utf-8", "replace"))
+            digest = test_digest(test)
+            if ledger.sent(pair, digest):
+                found[(pair, digest)] = test
+    return found
+
+
 def wait_verdicts(api: ContestAPI, timeout: float, log: Callable[[str], None] = print) -> dict:
     """Progress once none of our uploads is pending, or after `timeout` seconds."""
     started = time.monotonic()
@@ -485,6 +508,17 @@ def run_rounds(
             for t in targets
             if t.pair not in hacked and ledger.digests(t.pair)
         }
+        # Sent and not credited: the judge accepted the wrong output there, so a generated
+        # checker must accept it too (27.11: a checker that forgot the Alt key press
+        # "verified" two false WA on wrong_3-4).
+        roots = {task.name: task.root for task in tasks}
+        accepted: dict[str, list[tuple[str, Path]]] = defaultdict(list)
+        for (pair, _digest), test in sent_tests(run, ledger).items():
+            target = next((t for t in targets if t.pair == pair), None)
+            if target is not None and pair not in hacked and target.group in roots:
+                accepted[target.group].append((test, roots[target.group] / target.source_name))
+        if hasattr(agent, "analyzer"):
+            agent.analyzer.judge_accepted = dict(accepted)
         answers = run / ("answers" if rnd == 1 else f"answers-r{rnd}")
         uploaded: set[str] = set()
 

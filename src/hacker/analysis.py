@@ -209,6 +209,9 @@ class TaskContext:
     gen_profiles: list[str] = field(default_factory=list)
     # Inputs the validator must accept besides the samples (validator second opinion).
     must_accept: list[str] = field(default_factory=list)
+    # (input, wrong solution) where the contest judge did NOT credit a WA claim: the wrong
+    # solution's output there is correct, so a checker must accept it (contest rounds).
+    judge_accepted: list[tuple[str, Path]] = field(default_factory=list)
     gen_rejected: tuple[str, str] | None = None  # (generated input, validator's complaint)
     checker: Checker = tokens_equal
     answer_unique: bool = True
@@ -269,6 +272,8 @@ class Analyzer:
     def __init__(
         self, llm: LLM, use_reference: bool = False, n_brutes: int = 2, sample_tl: float = 10.0
     ):
+        # task name → (input, wrong solution) the contest judge accepted (TaskContext)
+        self.judge_accepted: dict[str, list[tuple[str, Path]]] = {}
         self.sample_tl = sample_tl
         self.llm = llm
         self.use_reference = use_reference
@@ -428,6 +433,8 @@ class Analyzer:
             ctx.notes.append("answer not unique, no samples to verify a checker")
             return
 
+        examples = self._judge_examples(ctx)
+
         def check(code: str) -> tuple[str, str | None]:
             ext = ExternalChecker(Solution.from_code(code, ".py", name="checker.py"))
             for inp, out in ctx.samples:
@@ -438,6 +445,13 @@ class Analyzer:
                     )
                 if ext(inp, out, "abc\n"):
                     return "fail", f"it accepts garbage output 'abc' for input:\n{inp}"
+            for inp, jury, accepted in examples:
+                if not ext(inp, jury, accepted):
+                    return "fail", (
+                        "the official judge ACCEPTED output_file below as correct, but your "
+                        f"checker rejects it.\ninput_file:\n{inp[:1500]}\n---\nanswer_file:\n"
+                        f"{jury[:1500]}\n---\noutput_file:\n{accepted[:1500]}"
+                    )
             return "ok", None
 
         code, _ = self.refine(
@@ -458,6 +472,25 @@ class Analyzer:
         )
         ctx.answer_unique = True  # a real checker makes WA provable again
         (ctx.workdir / "checker.py").write_text(code, encoding="utf-8")
+
+    def _judge_examples(self, ctx: TaskContext, limit: int = 4) -> list[tuple[str, str, str]]:
+        """(input, reference output, wrong output) for inputs where the contest judge did not
+        credit a WA: the wrong output is correct there. Only valid inputs (an invalid test is
+        rejected for another reason: 27.11, task 7) and outputs that differ from the
+        reference's (otherwise there is nothing to learn)."""
+        if ctx.task.reference is None or not ctx.judge_accepted:
+            return []
+        ref = Solution(ctx.task.reference, name="reference")
+        found = []
+        for test, wrong_path in ctx.judge_accepted:
+            if len(found) >= limit:
+                break
+            if ctx.validator is not None and not ctx.validate(test):
+                continue
+            jury, got = ref.run(test, 10.0), Solution(wrong_path).run(test, 10.0)
+            if jury.ok and got.ok and jury.stdout.split() != got.stdout.split():
+                found.append((test, jury.stdout, got.stdout))
+        return found
 
     def build_oracle(self, ctx: TaskContext) -> None:
         if self.use_reference and ctx.task.reference is not None:
@@ -639,6 +672,7 @@ class Analyzer:
     ) -> TaskContext:
         workdir.mkdir(parents=True, exist_ok=True)
         ctx = TaskContext(task=task, workdir=workdir)
+        ctx.judge_accepted = list(self.judge_accepted.get(task.name, []))
         ctx.samples = parse_samples(task.statement)
         progress(f"[{task.name}] samples: {len(ctx.samples)}")
 
