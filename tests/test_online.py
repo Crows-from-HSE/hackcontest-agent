@@ -349,3 +349,14 @@ def test_contest_judges_many_candidates_offline_eval_keeps_400(monkeypatch):
     cli.main(["contest", "--dry-run"])
     cli.main(["solve", "tasks/example"])
     assert seen == {"contest": 50000, "solve": 400}
+
+
+def test_two_ledgers_on_one_file_do_not_lose_uploads(tmp_path):
+    from hacker.online import Ledger
+
+    a, b = Ledger(tmp_path / "submitted.json"), Ledger(tmp_path / "submitted.json")
+    a.record([("1-1", "x")], 10)
+    b.record([("2-1", "y")], 20)  # b was loaded before a wrote
+    merged = Ledger(tmp_path / "submitted.json")
+    assert merged.sent("1-1", "x") and merged.sent("2-1", "y")
+    assert (merged.uploads, merged.bytes) == (2, 30)

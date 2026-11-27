@@ -247,15 +247,23 @@ class Ledger:
 
     Saved to `submitted.json` after each upload. A test already sent to a pair is never sent
     again (storage and the 1000-upload limit are per team); once the judge has checked it
-    and the pair is still not hacked, the agent treats it as rejected.
+    and the pair is still not hacked, the agent treats it as rejected. Several `hacker
+    contest` processes may share a workspace (different tasks): every write re-reads the
+    file under a lock and merges, and `refresh()` picks up the others' uploads.
     """
 
     def __init__(self, path: Path):
         self.path = path
-        data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-        self.tests: dict[str, list[str]] = data.get("tests", {})
-        self.uploads: int = int(data.get("uploads", 0))
-        self.bytes: int = int(data.get("bytes", 0))
+        self.tests: dict[str, list[str]] = {}
+        self.uploads = 0
+        self.bytes = 0
+        self.refresh()
+
+    def refresh(self) -> None:
+        data = json.loads(self.path.read_text(encoding="utf-8")) if self.path.is_file() else {}
+        self.tests = {pair: list(d) for pair, d in data.get("tests", {}).items()}
+        self.uploads = int(data.get("uploads", 0))
+        self.bytes = int(data.get("bytes", 0))
 
     def sent(self, pair: str, digest: str) -> bool:
         return digest in self.tests.get(pair, ())
@@ -264,13 +272,36 @@ class Ledger:
         return frozenset(self.tests.get(pair, ()))
 
     def record(self, tests: list[tuple[str, str]], size: int) -> None:
-        for pair, digest in tests:
-            if digest not in self.tests.setdefault(pair, []):
-                self.tests[pair].append(digest)
-        self.uploads += 1
-        self.bytes += size
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        _write_json(self.path, {"tests": self.tests, "uploads": self.uploads, "bytes": self.bytes})
+        with _locked(self.path.with_suffix(".lock")):
+            self.refresh()
+            for pair, digest in tests:
+                if digest not in self.tests.setdefault(pair, []):
+                    self.tests[pair].append(digest)
+            self.uploads += 1
+            self.bytes += size
+            payload = {"tests": self.tests, "uploads": self.uploads, "bytes": self.bytes}
+            _write_json(self.path, payload)
+
+
+class _locked:
+    """Exclusive lock on a file (POSIX); a no-op where fcntl is missing (Windows)."""
+
+    def __init__(self, path: Path):
+        self.path = path
+
+    def __enter__(self):
+        self.file = open(self.path, "a")  # noqa: SIM115 — closed in __exit__
+        try:
+            import fcntl
+
+            fcntl.flock(self.file, fcntl.LOCK_EX)
+        except ImportError:
+            pass
+        return self
+
+    def __exit__(self, *exc):
+        self.file.close()  # closing releases the lock
 
 
 @dataclass
@@ -299,6 +330,7 @@ def task_uploads(
     `inputs/<pair>.in` for a manual upload.
     """
     status = {r["wrong"]: r.get("status") or _status(r) for r in results}
+    ledger.refresh()  # another process may have uploaded meanwhile
     uploads: list[Upload] = []
     for kind in ("verified",) if verified_only else ("verified", "guess"):
         batch: list[tuple[str, bytes]] = []
