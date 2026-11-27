@@ -331,3 +331,15 @@ def test_watch_shows_the_local_run_per_pair():
     assert "2-3  не найден за 300 с  судья: не засчитан" in screen
     assert "2-4  ищет" in screen and "3-1  в очереди" in screen
     assert "Команда: 1 из 5   наши: 1 из 5" in screen
+
+
+def test_contest_judges_many_candidates_offline_eval_keeps_400(monkeypatch):
+    import hacker.cli as cli
+
+    seen = {}
+    monkeypatch.setattr(cli, "_cmd_contest", lambda a: seen.setdefault("contest", a.judge_runs))
+    monkeypatch.setattr(cli, "_cmd_solve", lambda a: seen.setdefault("solve", a.judge_runs))
+    monkeypatch.setattr("hacker.awake.keep_awake", lambda: "test")
+    cli.main(["contest", "--dry-run"])
+    cli.main(["solve", "tasks/example"])
+    assert seen == {"contest": 50000, "solve": 400}
