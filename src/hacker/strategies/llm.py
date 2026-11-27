@@ -84,8 +84,18 @@ class Targeted:
 
 
 class TimeLimit:
+    """Worst-case input for this solution's complexity, with feedback like `direct`.
+
+    One shot used to be all: on wrong_3-2 (27.11) the only test was invalid and the slow
+    structure (long common prefixes) was never tried. Invalid or not-slow-enough tests go
+    back to the model with the judge's report (validator reason, measured time).
+    """
+
     name = "tl"
     uses_llm = True
+
+    def __init__(self, rounds: int = 3):
+        self.rounds = rounds
 
     def run(self, s: Session) -> None:
         if not s.can_call_llm():
@@ -98,8 +108,23 @@ class TimeLimit:
             prompt += prompts.TL_HINT.format(
                 spent=spent, median=median, size=size, tl=s.ctx.task.time_limit
             )
-        answer = s.chat([{"role": "user", "content": prompt}], tag=self.name)
-        _try_program(s, answer, self.name)
+        messages = [{"role": "user", "content": prompt}]
+        for r in range(self.rounds):
+            if not s.can_call_llm():
+                return
+            answer = s.chat(messages, tag=self.name, sample=r)
+            test, res = _try_program(s, answer, self.name)
+            if s.found is not None:
+                return
+            messages += [
+                {"role": "assistant", "content": answer},
+                {
+                    "role": "user",
+                    "content": prompts.RETRY.format(feedback=s.feedback(res, test))
+                    + f"\nThe goal is time: the solution must run far longer than "
+                    f"{s.ctx.task.time_limit:g} s on a VALID input.",
+                },
+            ]
 
 
 class Naive:

@@ -1127,3 +1127,20 @@ def test_debug_sentences_around_a_generated_test_are_dropped():
     out = "Collision found: 'aea' and 'ian' both hash to 20663\n2\naeax\niany\n2\n1 2\n"
     assert strip_prose(out) == "2\naeax\niany\n2\n1 2\n"
     assert strip_prose("3\nhello world\n") == "3\nhello world\n"  # data stays
+
+
+def test_tl_attack_gets_feedback_and_tries_again(tmp_path):
+    from hacker.runner import Solution
+    from hacker.strategies.llm import TimeLimit
+
+    s = _ref_session(tmp_path, "print(input())\n", time_limit=1.0)
+    s.ctx.validator = Solution.from_code(
+        "import sys\nsys.exit(0 if sys.stdin.read().strip().isdigit() else 1)\n", ".py", "v.py"
+    )
+    s.ctx.validator_trusted = True
+    s.llm = FakeLLM(["```python\nprint('abc')\n```", "```python\nprint(5)\n```", "x"])
+    s.budget.llm_calls = 3
+    TimeLimit(rounds=2).run(s)
+    assert len(s.llm.prompts) == 2
+    assert "violates the constraints" in s.llm.prompts[1][-1]["content"]
+    assert "The goal is time" in s.llm.prompts[1][-1]["content"]
