@@ -282,3 +282,25 @@ DIFF_GEN_RETRY = """Your generator produced {produced} inputs ({invalid} violate
 
 Your hypothesis is probably wrong or the family is too narrow. Look at the programs again, pick a
 different difference, and write a new generator. Briefly explain, then one ```python block."""
+
+# Appended to prompts whose answer is a Python program that prints a test (docs/defense.md,
+# «Инструменты для генераторов»). Generic: it names situations, never tasks.
+TOOLKIT = """
+
+Your program may `import hacktools as ht` (always available) for big or structured inputs:
+- ht.fill_to_size(limit_bytes, make_line, header_reserve=32, max_lines=None) -> list[str]:
+  as many lines make_line(i) as fit into a byte limit. Use when the statement limits the input
+  SIZE (e.g. "at most 1 MB") or the number of items: the slowest test usually has the most
+  items, and the shortest lines give the most items.
+- ht.common_prefix_strings(n, length, alphabet="ab", prefix_len=None, seed=0) -> list[str]:
+  n distinct strings of one length sharing a long common prefix. Use against code that
+  compares strings char by char, computes common prefixes of pairs, or sorts/hashes strings.
+- ht.poly_hash(s, base, mod, value=ord) and ht.poly_hash_collision(base, mod, length,
+  alphabet="ab", value=ord) -> (s1, s2) | None: two different strings with equal polynomial
+  hash. Use when the code compares strings by such a hash with a small modulus; copy its base,
+  modulus and character values exactly. Put the pair where the comparison decides the answer.
+- ht.ordered(values, kind): kind in "sorted", "reversed", "sawtooth", "organ_pipe",
+  "all_equal". Use against greedy, sorting and search-tree code.
+- ht.big_number(digits, seed=0) -> str: an integer with exactly `digits` digits.
+- ht.path_edges(n), ht.star_edges(n): 1-based edges of a path / star (deep recursion, degree).
+The program must still print ONLY the input and respect every constraint."""

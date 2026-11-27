@@ -598,7 +598,8 @@ class Analyzer:
             return ("ok" if problem is None else "soft"), problem
 
         code, status = self.refine(
-            prompts.GENERATOR.format(statement=ctx.task.statement, spec=ctx.spec_text),
+            prompts.GENERATOR.format(statement=ctx.task.statement, spec=ctx.spec_text)
+            + prompts.TOOLKIT,
             "generator",
             check,
             attempts,
