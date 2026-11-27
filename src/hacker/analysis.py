@@ -34,7 +34,7 @@ from hacker.judge import (
 )
 from hacker.llm import LLM, extract_code, extract_json
 from hacker.runner import CachedSolution, RunCache, Solution, Verdict
-from hacker.task import Task, allows_any_answer
+from hacker.task import PRECISION_RE, Task, allows_any_answer
 
 GEN_PROFILES = ("tiny", "small", "edge", "max")
 SMALL_PROFILES = ("tiny", "small", "edge")
@@ -364,6 +364,12 @@ class Analyzer:
             unique = spec.get("answer_unique", True) is not False
             if allows_any_answer(statement):
                 unique = False
+            elif not unique and not PRECISION_RE.search(statement):
+                # The model guessed "several answers", the statement never says so: a lenient
+                # generated checker then hides every WA (27.11, task 1: wrong_1-5 printed
+                # "0 1" for "-1 -1" in 2121 tests, all accepted).
+                unique = True
+                ctx.notes.append("statement allows one answer only: outputs compared exactly")
         ctx.answer_unique = bool(unique)
         if spec.get("float_output"):
             ctx.checker = float_checker(1e-6)

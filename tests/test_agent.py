@@ -1092,3 +1092,30 @@ def test_detects_a_polynomial_hash_with_a_small_modulus():
     names = [a.name for a in detect(code, "cpp")]
     assert "hash_collision" in names
     assert "hash_collision" not in [a.name for a in detect("x = (a * b) % 1000000007;", "cpp")]
+
+
+def test_any_answer_phrases_in_russian():
+    from hacker.task import allows_any_answer
+
+    assert allows_any_answer("Если таких таблиц несколько, выведите любую из них.")
+    assert allows_any_answer(
+        "Если существует несколько оптимальных способов, выведите любой из них"
+    )
+    assert not allows_any_answer("Выведите два числа. Если данные противоречивы, выведите -1.")
+
+
+def test_spec_guess_of_several_answers_is_overruled_by_the_statement(tmp_path):
+    from hacker.analysis import Analyzer, TaskContext
+    from hacker.task import Task as T
+
+    root = tmp_path / "t"
+    root.mkdir()
+    (root / "statement.md").write_text(
+        "Print two numbers P and N; print 0 if it is ambiguous, -1 -1 if impossible.\n",
+        encoding="utf-8",
+    )
+    (root / "wrong_1.py").write_text("print(1)\n", encoding="utf-8")
+    spec = '{"input_format": "five numbers", "constraints": [], "answer_unique": false}'
+    ctx = TaskContext(task=T.load(root), workdir=tmp_path)
+    Analyzer(FakeLLM([spec])).build_spec(ctx)
+    assert ctx.answer_unique is True and "compared exactly" in ctx.notes[-1]
