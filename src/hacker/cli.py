@@ -142,6 +142,13 @@ def _cmd_fetch(args: argparse.Namespace) -> None:
     print(f"built {ok} tasks into {args.out} (looked at {len(results)} problems)")
 
 
+def _cmd_pack(args: argparse.Namespace) -> None:
+    from hacker.contest import pack_answers
+
+    packed = pack_answers(args.answers, args.out, verified_only=args.verified_only)
+    print(f"packed {len(packed)} tests into {args.out}: {', '.join(packed)}")
+
+
 def _agent_args(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--strategies",
@@ -241,6 +248,12 @@ def main(argv: list[str] | None = None) -> None:
     fetch.add_argument("--max-problems", type=int, default=40)
     fetch.add_argument("--max-wrong", type=int, default=5)
     fetch.set_defaults(func=_cmd_fetch)
+
+    pack = sub.add_parser("pack", help="pack answers/<task>/*.txt into a flat contest ZIP")
+    pack.add_argument("answers", type=Path, help="answers directory from `hacker solve`")
+    pack.add_argument("--out", type=Path, default=Path("submit.zip"))
+    pack.add_argument("--verified-only", action="store_true", help="skip unverified guesses")
+    pack.set_defaults(func=_cmd_pack)
 
     args = parser.parse_args(argv)
     from hacker.runner import install_signal_handlers

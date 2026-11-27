@@ -83,3 +83,31 @@ def test_a_failing_task_does_not_stop_the_others(tmp_path):
     assert summary["failed_tasks"] == ["a"] and summary["verified"] == 1
     assert any("a: FAILED" in line for line in lines)
     assert "FAILED (rerun with --only after a fix): a" in format_summary(summary)
+
+
+def test_pack_answers_flat_zip(tmp_path):
+    import zipfile
+
+    from hacker.contest import pack_answers
+
+    ans = tmp_path / "answers" / "2"
+    ans.mkdir(parents=True)
+    (ans / "wrong_2-1.txt").write_text("1 2\n", encoding="utf-8")
+    (ans / "wrong_2-2.txt").write_text("3 4\n", encoding="utf-8")
+    (ans / "report.json").write_text(
+        json.dumps(
+            {
+                "results": [
+                    {"wrong": "wrong_2-1.cpp", "verified": True},
+                    {"wrong": "wrong_2-2.cpp", "verified": False},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    out_zip = tmp_path / "submit.zip"
+    packed = pack_answers(tmp_path / "answers", out_zip, verified_only=True)
+    assert packed == ["2-1.in"]
+    with zipfile.ZipFile(out_zip) as zf:
+        assert zf.namelist() == ["2-1.in"]
+        assert zf.read("2-1.in").decode("utf-8") == "1 2\n"

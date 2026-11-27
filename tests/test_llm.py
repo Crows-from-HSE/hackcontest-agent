@@ -176,3 +176,23 @@ def test_request_timeout_is_cut_to_the_deadline():
     llm.chat("a", deadline=time.perf_counter() + 30)
     llm.chat("b")
     assert 25 < seen[0] <= 30 and seen[1] is None  # no deadline: the configured timeout
+
+
+def test_diff_gen_uses_task_reference_when_oracle_is_reference(tmp_path):
+    from hacker.analysis import TaskContext
+    from hacker.runner import Solution
+    from hacker.strategies.base import Budget, Session
+    from hacker.strategies.llm import DiffGen
+    from hacker.task import Task
+
+    ref = tmp_path / "ref.py"
+    ref.write_text("print('AUTHOR_REF_MARKER')\n", encoding="utf-8")
+    wrong = tmp_path / "wrong_1.py"
+    wrong.write_text("print('WRONG')\n", encoding="utf-8")
+    task = Task(name="t", root=tmp_path, statement="Add.", wrongs=[wrong], reference=ref)
+    ctx = TaskContext(task=task, workdir=tmp_path, oracle_is_reference=True)
+    llm = FakeLLM(["no code"])
+    session = Session(ctx=ctx, wrong=Solution(wrong), llm=llm, budget=Budget(llm_calls=1))
+
+    DiffGen(rounds=1).run(session)
+    assert llm.prompts and "AUTHOR_REF_MARKER" in llm.prompts[0][1]["content"]
