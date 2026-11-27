@@ -111,7 +111,12 @@ Use random.seed(int(sys.argv[1])). Profiles (sys.argv[2]):
 - "small": sizes up to ~8, values in a small range like 1..10 so that duplicates and ties appear;
 - "edge": small sizes but values at the boundaries of the constraints (min and max values,
   e.g. 1 and 10^9, negative extremes if allowed), equal elements, sorted/reversed arrays;
-- "max": maximum sizes and maximum values allowed by the constraints.
+- "max": maximum sizes and maximum values allowed by the constraints; in about half of the seeds
+  use the structure that makes slow solutions slowest (long common prefixes of strings, all
+  values equal, a long chain or path, the worst order of elements).
+Draw each value independently within its OWN range: do not add relations that the Input section
+does not state (a floor number larger than the number of floors, an index above a count, a > b
+where a <= b is only "natural"). Such inputs are valid and often break wrong solutions.
 If there are multiple test cases, put several (1..4) cases in one input and respect the limit on
 the total size. EVERY generated input must satisfy ALL constraints.
 
