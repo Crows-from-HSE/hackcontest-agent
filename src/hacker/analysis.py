@@ -407,12 +407,15 @@ class Analyzer:
         bad_inputs = ["abc def\n"]
         if ctx.samples:
             bad_inputs.append(re.sub(r"\d+", "1000000000000000000000", ctx.samples[0][0]))
+            # testlib rejects anything after the input: a generator that also printed its
+            # answer passed a lenient validator and 3 "verified" tests were invalid (27.11).
+            bad_inputs.append(ctx.samples[0][0] + "1 2 3\n")
         for bad in bad_inputs:
             if sol.run(bad, 10.0).ok:
                 return False, f"it accepts an invalid input:\n{bad!r}"
         return False, None
 
-    def build_checker(self, ctx: TaskContext, attempts: int = 3) -> None:
+    def build_checker(self, ctx: TaskContext, attempts: int = 4) -> None:
         """Only for problems with several correct outputs: without a checker a mismatch is no
         proof of WA. Hard requirement: accepts each sample output against itself."""
         if ctx.answer_unique:
@@ -443,7 +446,8 @@ class Analyzer:
             check,
             attempts,
             lambda problem, code: (
-                f"Your checker is wrong: {problem}\nFix it. Answer with one ```python block."
+                f"Your checker is wrong: {problem}\nDo not recompute the optimal values: take "
+                "them from answer_file. Fix it. Answer with one ```python block."
             ),
         )
         if code is None:

@@ -42,6 +42,7 @@ Requirements:
   (e.g. l <= r, distinct elements, graph is a tree / connected, sum of n over test cases).
 - Exit with code 0 if the input is valid, call sys.exit(1) on the first violation.
 - Be tolerant to trailing whitespace and a missing final newline, nothing else.
+- Reject any data after the input (extra lines or tokens), as testlib's readEof() does.
 - Check ONLY what the Input section states. Do NOT solve the problem and do not check
   guarantees about the answer.
 - On a violation print the reason to stderr, then sys.exit(1). Print nothing to stdout.
@@ -203,13 +204,17 @@ PROBLEM STATEMENT:
 
 Usage: python3 checker.py <input_file> <output_file> <answer_file>
 - input_file: the test input;
-- output_file: the output to check;
-- answer_file: the output of a correct solution. Use it only to learn the optimal value (minimum
-  cost, maximum size, ...) or whether a solution exists at all (e.g. it printed -1).
+- output_file: the contestant's output to check;
+- answer_file: the jury's output, printed by a correct solution.
 
-Verify that output_file is well-formed and satisfies EVERY requirement of the statement, and that
-its value is as good as answer_file's when the problem asks to optimize. If answer_file says there
-is no solution, output_file must say so too. Never crash on malformed output: treat it as wrong.
+How to write it:
+- Do NOT solve the problem again. Take every optimal value (minimum cost, number of moves,
+  maximum size, ...) and whether a solution exists (e.g. -1) from answer_file: parse it with
+  the same parser as output_file.
+- Check output_file itself: it is well-formed, satisfies EVERY requirement of the statement
+  (simulate the described process if there is one), and each optimized value equals the one
+  in answer_file. If answer_file says there is no solution, output_file must say so too.
+- Never crash on malformed output: treat it as wrong.
 Exit 0 if correct; otherwise print the reason to stderr and sys.exit(1).
 
 Answer with one ```python block only."""
