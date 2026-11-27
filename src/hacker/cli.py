@@ -42,7 +42,10 @@ def _agent(args: argparse.Namespace, llm: LLM | None = None):
 
     strategies = resolve_strategies(args.strategies)
     budget = Budget(
-        llm_calls=args.llm_budget, seconds=args.time_budget, llm_reserve=args.llm_reserve
+        llm_calls=args.llm_budget,
+        seconds=args.time_budget,
+        llm_reserve=args.llm_reserve,
+        judge_runs=args.judge_runs,
     )
     return Agent(
         LLM.from_env() if llm is None else llm,
@@ -242,6 +245,12 @@ def _agent_args(p: argparse.ArgumentParser, online: bool = False) -> None:
     p.add_argument("--llm-budget", type=int, default=12, help="LLM calls per pair")
     p.add_argument("--time-budget", type=float, default=300.0, help="seconds per pair")
     p.add_argument(
+        "--judge-runs",
+        type=int,
+        default=400,
+        help="candidates judged per pair (contest: 50000, time is the limit there)",
+    )
+    p.add_argument(
         "--llm-reserve",
         type=float,
         default=0.4,
@@ -330,7 +339,8 @@ def main(argv: list[str] | None = None) -> None:
     )
     _solve_args(contest)
     _agent_args(contest, online=True)
-    contest.set_defaults(func=_cmd_contest, use_reference=True)
+    # 400 candidates stopped stress-more after ~60 s of a 900 s pair (27.11, wrong_3-2).
+    contest.set_defaults(func=_cmd_contest, use_reference=True, judge_runs=50000)
 
     w = sub.add_parser("watch", help="judge table, our uploads and agent events, refreshed")
     w.add_argument("--mine", default="", help="our task numbers to mark, e.g. 2,3,6,7")
