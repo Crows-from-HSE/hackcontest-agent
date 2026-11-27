@@ -147,14 +147,10 @@ class DiffGen:
     def run(self, s: Session) -> None:
         from hacker.runner import Solution
 
-        ref_path = (
-            s.ctx.task.reference
-            if s.ctx.oracle_is_reference and s.ctx.task.reference is not None
-            else (s.ctx.brutes[0].source if s.ctx.brutes else None)
-        )
+        brutes = s.ctx.brutes
         reference = (
-            ref_path.read_text(encoding="utf-8", errors="replace")[:MAX_CODE_CHARS]
-            if ref_path is not None
+            brutes[0].source.read_text(encoding="utf-8", errors="replace")[:MAX_CODE_CHARS]
+            if brutes
             else "(not available: reason about the statement instead)"
         )
         prompt = prompts.DIFF_GEN.format(

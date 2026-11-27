@@ -116,3 +116,16 @@ def test_import_separates_author_reference_solution(tmp_path):
     task = load_tasks(out_dir)[0]
     assert task.reference is not None and task.reference.name == "ref.cpp"
     assert [w.name for w in task.wrongs] == ["wrong_2-1.cpp", "wrong_2-2.py"]
+
+
+def test_import_second_reference_is_not_a_wrong_solution(tmp_path):
+    src = tmp_path / "3"
+    src.mkdir()
+    (src / "statement.md").write_text("Sum.\n", encoding="utf-8")
+    (src / "3-correct.cpp").write_text("int main(){}\n", encoding="utf-8")
+    (src / "3-correct.py").write_text("print(0)\n", encoding="utf-8")
+    (src / "3-1.py").write_text("print(1)\n", encoding="utf-8")
+
+    task = load_tasks(import_path(src, tmp_path / "contest")[0])[0]
+    assert task.reference.name == "ref.cpp"
+    assert [w.name for w in task.wrongs] == ["wrong_3-1.py"]

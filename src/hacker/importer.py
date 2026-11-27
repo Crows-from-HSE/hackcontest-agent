@@ -185,7 +185,10 @@ def import_problem(src: Path, out_root: Path, name: str | None = None) -> Path:
     ref_written = False
     for fname, code in solutions:
         stem, suffix = Path(fname).stem, Path(fname).suffix.lower()
-        if not ref_written and _is_reference_name(fname) and suffix in SOLUTION_SUFFIXES:
+        if _is_reference_name(fname) and suffix in SOLUTION_SUFFIXES:
+            if ref_written:  # a second author solution: not a wrong one to hack
+                meta.setdefault("extra_references", []).append(fname)
+                continue
             target = f"ref{suffix}"
             ref_written = True
         else:

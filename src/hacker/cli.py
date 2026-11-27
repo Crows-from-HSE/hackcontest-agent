@@ -103,6 +103,8 @@ def _cmd_import(args: argparse.Namespace) -> None:
         tl = t.meta.get("time_limit", "? (default 2 s, check meta.json)")
         samples = len(parse_samples(t.statement))
         print(f"{d}: {len(t.wrongs)} solutions, {samples} samples, time limit {tl}")
+        if t.reference is not None:
+            print(f"  reference: {t.reference.name} (run with --use-reference)")
         if not samples:
             # Without samples the brute forces and the validator cannot be verified.
             print(f"  WARNING: no samples found — check {d / 'statement.md'} (rehearsal, LOG №33)")
@@ -143,10 +145,15 @@ def _cmd_fetch(args: argparse.Namespace) -> None:
 
 
 def _cmd_pack(args: argparse.Namespace) -> None:
-    from hacker.contest import pack_answers
+    from hacker.contest import ZIP_LIMIT, pack_answers
 
-    packed = pack_answers(args.answers, args.out, verified_only=args.verified_only)
+    packed, skipped = pack_answers(args.answers, args.out, verified_only=args.verified_only)
     print(f"packed {len(packed)} tests into {args.out}: {', '.join(packed)}")
+    for why in skipped:
+        print(f"  WARNING: skipped {why}")
+    size = args.out.stat().st_size
+    if size > ZIP_LIMIT:
+        print(f"  WARNING: {size / 2**20:.1f} MiB > 15 MiB upload limit: split by --only tasks")
 
 
 def _agent_args(p: argparse.ArgumentParser) -> None:

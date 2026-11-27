@@ -166,12 +166,25 @@ def format_summary(summary: dict) -> str:
     return "\n".join(lines)
 
 
-def pack_answers(answers_dir: Path, out_zip: Path, verified_only: bool = False) -> list[str]:
-    """Pack `<answers_dir>/<task>/wrong_*.txt` into a flat ZIP of `<task>-<sol>.in` files."""
+ZIP_LIMIT = 15 * 2**20  # upload limit of the contest system
+_SUBMIT_NAME = re.compile(r"\d+-\d+\.in")
+
+
+def pack_answers(
+    answers_dir: Path, out_zip: Path, verified_only: bool = False
+) -> tuple[list[str], list[str]]:
+    """Pack `<answers_dir>/<task>/wrong_*.txt` into a flat ZIP of `<task>-<sol>.in` files.
+
+    The contest system takes only names like `4-1.in` (task 4, solution 1): any other name
+    is skipped, not uploaded, so one bad file cannot spoil the archive. Unverified guesses
+    are packed too unless `verified_only`: a failed test costs nothing. Returns the packed
+    names and the reasons for skipped files.
+    """
     answers_dir = Path(answers_dir)
     out_zip = Path(out_zip)
     out_zip.parent.mkdir(parents=True, exist_ok=True)
     packed: list[str] = []
+    skipped: list[str] = []
     with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for task_dir in sorted(p for p in answers_dir.iterdir() if p.is_dir()):
             verified_map: dict[str, bool] = {}
@@ -184,7 +197,15 @@ def pack_answers(answers_dir: Path, out_zip: Path, verified_only: bool = False) 
                 if verified_only and not verified_map.get(txt.stem, False):
                     continue
                 stem = txt.stem.removeprefix("wrong_")
-                arcname = f"{stem}.in" if re.fullmatch(r"\d+-\d+", stem) else f"{task_dir.name}-{stem}.in"
+                arcname = (
+                    f"{stem}.in" if re.fullmatch(r"\d+-\d+", stem) else f"{task_dir.name}-{stem}.in"
+                )
+                if not _SUBMIT_NAME.fullmatch(arcname):
+                    skipped.append(f"{task_dir.name}/{txt.name}: {arcname} is not <task>-<sol>.in")
+                    continue
+                if arcname in packed:
+                    skipped.append(f"{task_dir.name}/{txt.name}: {arcname} already packed")
+                    continue
                 zf.writestr(arcname, txt.read_text(encoding="utf-8").replace("\r\n", "\n"))
                 packed.append(arcname)
-    return packed
+    return packed, skipped

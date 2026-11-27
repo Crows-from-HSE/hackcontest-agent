@@ -178,7 +178,8 @@ def test_request_timeout_is_cut_to_the_deadline():
     assert 25 < seen[0] <= 30 and seen[1] is None  # no deadline: the configured timeout
 
 
-def test_diff_gen_uses_task_reference_when_oracle_is_reference(tmp_path):
+def test_diff_gen_does_not_show_reference_code(tmp_path):
+    # №36: the reference code instead of a brute force made diff-gen worse (102 vs 108).
     from hacker.analysis import TaskContext
     from hacker.runner import Solution
     from hacker.strategies.base import Budget, Session
@@ -195,4 +196,5 @@ def test_diff_gen_uses_task_reference_when_oracle_is_reference(tmp_path):
     session = Session(ctx=ctx, wrong=Solution(wrong), llm=llm, budget=Budget(llm_calls=1))
 
     DiffGen(rounds=1).run(session)
-    assert llm.prompts and "AUTHOR_REF_MARKER" in llm.prompts[0][1]["content"]
+    content = llm.prompts[0][1]["content"]
+    assert "AUTHOR_REF_MARKER" not in content and "not available" in content
