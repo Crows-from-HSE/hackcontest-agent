@@ -103,7 +103,8 @@ hacker report experiments/runs/*/
 # найти контр-тесты: одна задача или папка задач (день контеста — docs/contest-day.md)
 hacker solve tasks/example --out answers
 
-# онлайн-этап: скачать задачи, найти контр-тесты и отправить их (HACK_TOKEN в .env)
+# онлайн-этап: задачи из API → контр-тесты → отправка после каждой задачи, 2 раунда
+# (HACK_TOKEN в .env; подробно — docs/contest-day.md)
 hacker contest --strategies free
 ```
 

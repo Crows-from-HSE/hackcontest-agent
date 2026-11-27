@@ -149,10 +149,17 @@ def parse_samples_from(statement: str) -> list[tuple[str, str]]:
         inp = statement[e : marks[i + 1][0]]
         out_end = marks[i + 2][0] if i + 2 < len(marks) else len(statement)
         out = statement[marks[i + 1][1] : out_end]
-        inp, out = _clean_block(inp), _clean_block(out)
+        inp, out = _clean_block(_fenced(inp)), _clean_block(_fenced(out))
         if inp and out and _looks_like_data(inp):
             samples.append((inp, _trim_output(out)))
     return samples
+
+
+def _fenced(section: str) -> str:
+    """A section that holds a ``` code block: its data is the first block. Otherwise the
+    output of "Пример 1" ran into "```" and the "### Пример 2" header (contest 27.11)."""
+    m = _FENCE.search(section)
+    return m.group(1) if m else section
 
 
 def _looks_like_data(block: str) -> bool:

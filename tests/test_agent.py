@@ -945,3 +945,33 @@ def test_wa_from_a_single_brute_needs_a_peer_that_agrees(tmp_path):
     two = [wrong_brute, py("print(6)  # second brute\n")]
     res = session(two, [py("print(5)  # p5\n"), py("print(7)  # p6\n")]).check("2 3\n", "t")
     assert res.is_counter_test and res.reason == "WA"  # two brutes agree: the old rules apply
+
+
+def test_tests_rejected_by_the_judge_are_never_offered_again(tmp_path):
+    from hacker.analysis import TaskContext
+    from hacker.runner import Solution
+    from hacker.strategies.base import Session, test_digest
+
+    task = Task.load(EXAMPLE)
+    ref = Solution.from_code("a, b = map(int, input().split())\nprint(a + b)\n", ".py", "r.py")
+    wrong = Solution.from_code("print(0)\n", ".py", name="w.py")
+    ctx = TaskContext(task=task, workdir=tmp_path, oracle=ref, oracle_is_reference=True)
+    s = Session(ctx=ctx, wrong=wrong, llm=FakeLLM([]), rejected=frozenset({test_digest("1 2 \n")}))
+    assert s.check("1 2\n", "stress") is None  # same test after normalization
+    assert s.attempts[-1].result == "rejected by the contest judge"
+    assert s.check("2 3\n", "stress").is_counter_test and s.found_test == "2 3\n"
+
+    s.suspects = [(0, 0, "1 2\n", "TL not robust"), (1, 1, "5 5\n", "WA unverifiable")]
+    assert s.best_suspect() == ("5 5\n", "WA unverifiable")
+    s.found_test = None
+    s.submit_unverified("1 2", "fallback:naive")
+    assert s.found_test is None
+
+
+def test_parse_samples_fenced_example_sections():
+    # contest 27.11: the output of "Пример 1" ran into "```" and the "### Пример 2" header
+    st = (
+        "## Примеры\n\n### Пример 1\n\n**Ввод**\n\n```\n1 2\n```\n\n**Вывод**\n\n```\n3\n```\n\n"
+        "### Пример 2\n\n**Ввод**\n\n```\n5 5\n```\n\n**Вывод**\n\n```\n10\n```\n"
+    )
+    assert parse_samples(st) == [("1 2\n", "3\n"), ("5 5\n", "10\n")]
