@@ -38,8 +38,13 @@ INPUT FORMAT AND CONSTRAINTS:
 
 Requirements:
 - Read the whole stdin (sys.stdin.read()), split into lines/tokens and check EVERY constraint:
-  token count, integer ranges, string lengths and alphabets, relations between values
-  (e.g. l <= r, distinct elements, graph is a tree / connected, sum of n over test cases).
+  token count, integer ranges, string lengths and alphabets, and relations between values
+  that the Input section STATES (e.g. "l <= r", "all a_i are distinct", "the graph is a tree",
+  "the sum of n over test cases").
+- Do NOT derive relations from the story: a floor number above the number of floors, an index
+  above a count, an apartment that cannot exist are VALID inputs unless the Input section
+  forbids them — the official validator checks only the stated constraints, and such inputs
+  are exactly the ones that break wrong solutions.
 - Exit with code 0 if the input is valid, call sys.exit(1) on the first violation.
 - Be tolerant to trailing whitespace and a missing final newline, nothing else.
 - Reject any data after the input (extra lines or tokens), as testlib's readEof() does.

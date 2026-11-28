@@ -184,6 +184,7 @@ def mutate(test: str, rng: random.Random, bounds: list[int]) -> str:
         i = rng.choice(arrays)
         lines[i] = mutate_line(lines[i], rng)
         return "\n".join(" ".join(ln) for ln in lines) + "\n"
+    ints = [(i, j) for i, j in cells if _INT.fullmatch(lines[i][j])]
     for _ in range(rng.randint(1, 3)):
         i, j = rng.choice(cells)
         tok = lines[i][j]
@@ -198,6 +199,13 @@ def mutate(test: str, rng: random.Random, bounds: list[int]) -> str:
                 rng.choice(bounds),
                 rng.randint(0, max(1, abs(v)) * 2),
             ]
+            if len(ints) > 1 and rng.random() < 0.3:
+                # Another value of the same test ±1: breaks relations between fields that
+                # the statement does not require (28.11, wrong_1-5: no check of N2 > M,
+                # the model's generator always kept N2 <= M; "89 20 41 1 21" hacks it).
+                oi, oj = rng.choice([c for c in ints if c != (i, j)])
+                other = int(lines[oi][oj])
+                choices = [other, other + 1, other - 1]
             lines[i][j] = str(rng.choice(choices))
         elif set(tok) <= {"0", "1"} and len(tok) > 1:
             chars = list(tok)

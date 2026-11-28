@@ -1227,3 +1227,15 @@ def test_attempts_record_run_times(tmp_path):
     assert s.attempts[-1].seconds is not None and s.attempts[-1].ref_seconds is not None
     s.submit_unverified("3 4\n", "fallback:suspect", why="slow: 1.0 s")
     assert s.attempts[-1].result == "unverified: slow: 1.0 s"
+
+
+def test_mutate_sets_a_field_to_another_field_plus_one():
+    """A relation between fields that the statement does not require (28.11, 1-5: N2 > M)."""
+    import random
+
+    from hacker.strategies.basic import mutate
+
+    rng = random.Random(1)
+    outs = [mutate("89 20 41 1 11\n", rng, [1, 10**6]).split() for _ in range(3000)]
+    # N2 := M + 1 with M kept: the input that hacks wrong_1-5
+    assert any(o[1] == "20" and o[4] == "21" for o in outs if len(o) == 5)
