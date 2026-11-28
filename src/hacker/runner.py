@@ -67,8 +67,22 @@ if IS_WINDOWS:
 # Python solution printing non-ASCII would crash with UnicodeEncodeError → false RE).
 # PYTHONINTMAXSTRDIGITS=0: Python 3.11+ refuses int() of strings over 4300 digits, the contest
 # judge does not (27.11, wrong_9-3: a local "RE" on 5000-digit numbers, NOT_HACKED there).
+# Variables that change a Python solution's speed are not passed on: the judge does not set
+# them. 28.11: `PYTHONUNBUFFERED=1 hacker contest` (for a live log) made every print() a
+# syscall — the reference of task 9 ran 1.9 s instead of 0.3 s on 524k output lines, and the
+# slowest test of wrong_9-3 no longer looked slow next to it.
+_SPEED_VARS = (
+    "PYTHONUNBUFFERED",
+    "PYTHONDEVMODE",
+    "PYTHONMALLOC",
+    "PYTHONTRACEMALLOC",
+    "PYTHONPROFILEIMPORTTIME",
+    "PYTHONVERBOSE",
+    "PYTHONDEBUG",
+    "PYTHONINSPECT",
+)
 CHILD_ENV = {
-    **os.environ,
+    **{k: v for k, v in os.environ.items() if k not in _SPEED_VARS},
     "PYTHONIOENCODING": "utf-8",
     "PYTHONUTF8": "1",
     "PYTHONINTMAXSTRDIGITS": "0",

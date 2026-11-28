@@ -105,7 +105,9 @@ def _why(r: dict) -> str:
     if not r.get("found") and r.get("verdict"):
         return str(r["verdict"])
     results = Counter(
-        a["result"][:70] for a in r.get("attempts", []) if a.get("result") != "unverified"
+        a["result"][:70]
+        for a in r.get("attempts", [])
+        if not a.get("result", "").startswith("unverified")
     )
     if not results:
         return "no candidates"

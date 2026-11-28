@@ -1210,3 +1210,20 @@ def test_slowest_input_is_the_slow_guess(tmp_path):
     s._remember_slow("8\n1\n", res(0.75, 0.02))
     s._remember_slow("524272\n4\n", res(0.98, 0.13))
     assert s.best_suspect()[0] == "524272\n4\n"
+
+
+def test_attempts_record_run_times(tmp_path):
+    from hacker.analysis import TaskContext
+    from hacker.runner import Solution
+    from hacker.strategies.base import Session
+
+    ref = Solution.from_code("a, b = map(int, input().split())\nprint(a + b)\n", ".py", "r.py")
+    wrong = Solution.from_code("a, b = map(int, input().split())\nprint(a + b)\n", ".py", "w.py")
+    ctx = TaskContext(
+        task=Task.load(EXAMPLE), workdir=tmp_path, oracle=ref, oracle_is_reference=True
+    )
+    s = Session(ctx=ctx, wrong=wrong, llm=FakeLLM([]))
+    s.check("1 2\n", "stress")
+    assert s.attempts[-1].seconds is not None and s.attempts[-1].ref_seconds is not None
+    s.submit_unverified("3 4\n", "fallback:suspect", why="slow: 1.0 s")
+    assert s.attempts[-1].result == "unverified: slow: 1.0 s"
