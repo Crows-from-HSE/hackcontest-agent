@@ -49,7 +49,7 @@
         │
         ▼
   стратегии одного прохода (eval, solve --strategies default):
-  samples → stress → slow-probe → mutate → diff-gen → targeted → direct → tl → max → stress-more
+  samples → stress → slow-probe → mutate → ref-values → diff-gen → targeted → direct → tl → max → stress-more
   (пока впереди есть LLM-стратегии, им резервируется 40% времени пары)
         │ каждый кандидат
         ▼
