@@ -88,3 +88,26 @@ def test_eval_ladder_retries_only_what_the_grader_rejected(tmp_path, monkeypatch
     assert calls[1][1] == ["wrong_2.py"] and "t/wrong_2.py" in calls[1][2]
     rows = json.loads((tmp_path / "lad" / "results.json").read_text())["rows"]
     assert {r["wrong"]: r["step"] for r in rows} == {"wrong_1.py": 1, "wrong_2.py": 2}
+
+
+def test_later_ladder_steps_ask_for_another_generator(tmp_path):
+    from hacker.analysis import Analyzer, TaskContext
+    from hacker.ladder import new_generator_for_step
+    from hacker.llm import FakeLLM
+    from hacker.task import Task
+
+    root = tmp_path / "t"
+    root.mkdir()
+    (root / "statement.md").write_text("Print a number.\n", encoding="utf-8")
+    (root / "wrong_1.py").write_text("print(1)\n", encoding="utf-8")
+    seen = []
+
+    def llm(messages):
+        seen.append(messages)
+        return "```python\nimport sys\nprint(int(sys.argv[1]) % 7 + 1)\n```"
+
+    agent = types.SimpleNamespace(analyzer=Analyzer(FakeLLM(llm)))
+    new_generator_for_step(agent, 2)
+    ctx = TaskContext(task=Task.load(root), workdir=tmp_path)
+    agent.analyzer.build_generator(ctx)
+    assert agent.analyzer.generator_variant == 1 and ctx.generator is not None

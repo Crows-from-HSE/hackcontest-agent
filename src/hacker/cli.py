@@ -118,7 +118,7 @@ def _cmd_contest(args: argparse.Namespace) -> None:
         )
         args.workdir = args.workdir or run / "work"
 
-        from hacker.ladder import LADDER, step_args, step_for_round
+        from hacker.ladder import LADDER, new_generator_for_step, step_args, step_for_round
 
         ladder = args.strategies is None  # no --strategies: the agent escalates by itself
 
@@ -130,7 +130,9 @@ def _cmd_contest(args: argparse.Namespace) -> None:
                     f"{step.seconds:g} s and {step.llm_calls} LLM calls per pair",
                     flush=True,
                 )
-                return _agent(step_args(args, step), llm=llm)
+                agent = _agent(step_args(args, step), llm=llm)
+                new_generator_for_step(agent, rnd)
+                return agent
             if rnd == 1:
                 return _agent(args, llm=llm)
             # Pairs left after a round: the full system with more time, rejected tests excluded.
@@ -177,14 +179,20 @@ def _cmd_eval(args: argparse.Namespace) -> None:
     tasks = tasks[: args.limit] if args.limit else tasks
     if args.ladder:
         from hacker.evaluate import evaluate_ladder
-        from hacker.ladder import LADDER, step_args
+        from hacker.ladder import LADDER, new_generator_for_step, step_args
         from hacker.llm import LLM
 
         llm = LLM.from_env()
         # Contest conditions: time is the limit, not 400 candidates (stress-more, #109).
         args.judge_runs = max(args.judge_runs, 50000)
+
+        def make_agent(step):
+            agent = _agent(step_args(args, step), llm=llm)
+            new_generator_for_step(agent, LADDER.index(step) + 1)
+            return agent
+
         summary = evaluate_ladder(
-            lambda step: _agent(step_args(args, step), llm=llm),
+            make_agent,
             LADDER,
             tasks,
             args.name,
