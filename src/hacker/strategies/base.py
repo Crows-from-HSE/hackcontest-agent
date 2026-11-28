@@ -158,6 +158,16 @@ class Session:
             return None
         self._seen.add(h)
         ctx = self.ctx
+        limit = ctx.task.meta.get("input_limit_bytes")
+        if limit and len(test.encode()) > limit:
+            # The judge refuses it on upload; ranked as the slowest suspect it pushed out the
+            # real one (the idea from team hex's kontra, 28.11).
+            self.attempts.append(
+                Attempt(
+                    origin, "invalid input: larger than the judge's input limit", False, len(test)
+                )
+            )
+            return None
         big = len(test) > 20_000
         if trust_crash is None:
             trust_crash = not ctx.oracle_is_reference

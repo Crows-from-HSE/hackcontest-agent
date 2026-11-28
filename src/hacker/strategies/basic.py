@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import random
 import re
+import threading
+from collections.abc import Iterator
+from pathlib import Path
 
+from hacker.runner import PYTHON, run_command
 from hacker.strategies.base import Session
 
 
@@ -262,4 +267,81 @@ class Mutate:
                 if len(pool) > 50:
                     pool.pop(rng.randrange(len(s.ctx.samples), len(pool)))
             if s.out_of_budget():
+                return
+
+
+_TRACE = Path(__file__).resolve().parents[1] / "value_trace.py"
+_TRACE_LOCK = threading.Lock()
+_TRACE_SECONDS = 30.0
+
+
+def reference_values(ctx) -> list[str]:
+    """Integers the Python reference computes on the samples (value_trace.py), once per
+    task: the 5 pairs share them. Empty for other languages or if tracing fails."""
+    with _TRACE_LOCK:
+        if ctx.ref_values is not None:
+            return ctx.ref_values
+        values: dict[str, None] = {}
+        ref = ctx.task.reference
+        if ref is not None and ref.suffix == ".py":
+            from hacker.value_trace import MARKER
+
+            for inp, _ in ctx.samples[:2]:
+                res = run_command([PYTHON, str(_TRACE), str(ref.resolve())], inp, _TRACE_SECONDS)
+                _, sep, tail = res.stdout.rpartition(MARKER)
+                if not sep:
+                    continue
+                try:
+                    values.update(dict.fromkeys(json.loads(tail)))
+                except ValueError:
+                    continue
+        ctx.ref_values = list(values)
+        return ctx.ref_values
+
+
+def substituted(bases: list[str], values: list[str]) -> Iterator[str]:
+    """Each value (then value ± 1) in place of each integer token of each base test."""
+    spans = [(b, [m.span() for m in _INT.finditer(b)]) for b in bases]
+    for delta in (0, 1, -1):
+        for v in values:
+            text = str(int(v) + delta) if delta else v
+            for base, tokens in spans:
+                for lo, hi in tokens:
+                    yield base[:lo] + text + base[hi:]
+
+
+class RefValues:
+    """The reference's own values as inputs: a wrong solution often knows only part of the
+    special values of a task (a table of the first 10 000 Fibonacci numbers where the
+    reference computes all up to 5000 digits — wrong_9-4) and fails exactly on them.
+
+    The Python reference runs under sys.settrace on the samples (value_trace.py); each
+    collected integer, largest first, replaces each number of a sample; the validator
+    filters what breaks the constraints. Idea from team hex's kontra (28.11), our code."""
+
+    name = "ref-values"
+
+    def __init__(self, max_candidates: int = 600, share: float = 0.2):
+        self.max_candidates = max_candidates
+        # A slow wrong solution (0.75 s per run, wrong_9-3) must not spend the pair's budget
+        # here: 400 candidates took 283 of 300 s.
+        self.share = share
+
+    def run(self, s: Session) -> None:
+        ctx = s.ctx
+        if not ctx.oracle_is_reference or not ctx.samples or not ctx.validator_trusted:
+            return
+        values = reference_values(ctx)
+        if not values:
+            return
+        stop_at = s.elapsed() + self.share * s.budget.seconds
+        bases = [inp for inp, _ in ctx.samples[:3]]
+        for n, cand in enumerate(substituted(bases, values), 1):
+            s.check(cand, self.name)
+            if (
+                s.found is not None
+                or s.out_of_budget()
+                or n >= self.max_candidates
+                or s.elapsed() > stop_at
+            ):
                 return
