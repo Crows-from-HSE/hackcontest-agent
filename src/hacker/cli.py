@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -66,18 +67,46 @@ def _cmd_solve(args: argparse.Namespace) -> None:
     tasks = load_tasks(args.task)
     if args.only:
         tasks = [t for t in tasks if t.name in set(args.only.split(","))]
-    agent = _agent(args)
-    summary = solve_all(
-        agent,
-        tasks,
-        Path(args.out),
-        task_parallel=args.task_parallel,
-        resume=args.resume,
-        deadline=args.deadline * 60 if args.deadline else None,
-    )
+    deadline = args.deadline * 60 if args.deadline else None
+    if args.strategies is None:  # no --strategies: the contest ladder, the agent escalates
+        from hacker.contest import solve_ladder
+        from hacker.ladder import LADDER, new_generator_for_step, step_args
+        from hacker.llm import LLM
+
+        llm = LLM.from_env()
+        # Time is the limit on each step, not 400 candidates (as in `hacker contest`).
+        args.judge_runs = max(args.judge_runs, 50000)
+
+        def make_agent(i: int):
+            agent = _agent(step_args(args, LADDER[i - 1]), llm=llm)
+            new_generator_for_step(agent, i)
+            return agent
+
+        summary = solve_ladder(
+            make_agent,
+            len(LADDER),
+            tasks,
+            Path(args.out),
+            task_parallel=args.task_parallel,
+            resume=args.resume,
+            deadline=deadline,
+        )
+        stats = llm.stats.as_dict()
+    else:
+        agent = _agent(args)
+        summary = solve_all(
+            agent,
+            tasks,
+            Path(args.out),
+            task_parallel=args.task_parallel,
+            resume=args.resume,
+            deadline=deadline,
+        )
+        stats = agent.llm.stats.as_dict()
     print("\n" + format_summary(summary))
     print(f"\nsummary: {Path(args.out) / 'summary.json'}")
-    print(json.dumps(agent.llm.stats.as_dict()))
+    print(f"submit: hacker pack {args.out} --out submit.zip")
+    print(json.dumps(stats))
 
 
 def _cmd_contest(args: argparse.Namespace) -> None:
@@ -108,7 +137,8 @@ def _cmd_contest(args: argparse.Namespace) -> None:
                 cfg,
                 base_url=f"{api.origin}/v1",
                 api_key=api.token,
-                model=CONTEST_MODEL,
+                # HACK_MODEL: if the organizers switch the model (finals).
+                model=os.environ.get("HACK_MODEL") or CONTEST_MODEL,
                 extra_body=None,
                 rate_limit_retries=max(cfg.rate_limit_retries, 20),
                 # tl answers reasoned past 4096 tokens and lost the program (28.11, task 9);
@@ -282,10 +312,18 @@ def _cmd_pack(args: argparse.Namespace) -> None:
 def _agent_args(p: argparse.ArgumentParser, online: bool = False) -> None:
     p.add_argument(
         "--strategies",
-        help='comma-separated or a preset: "free" (no LLM per pair), "default"',
+        help='one pass with these strategies: comma-separated or "free" (no LLM per pair), '
+        '"default" (all). Not given: the ladder (contest, solve)',
     )
-    p.add_argument("--llm-budget", type=int, default=12, help="LLM calls per pair")
-    p.add_argument("--time-budget", type=float, default=300.0, help="seconds per pair")
+    p.add_argument(
+        "--llm-budget", type=int, default=12, help="LLM calls per pair (ladder: set per step)"
+    )
+    p.add_argument(
+        "--time-budget",
+        type=float,
+        default=300.0,
+        help="seconds per pair (ladder: 300 / 600 / 900 per step)",
+    )
     p.add_argument(
         "--judge-runs",
         type=int,
@@ -335,11 +373,66 @@ def _solve_args(p: argparse.ArgumentParser) -> None:
     )
 
 
-def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="hacker")
-    sub = parser.add_subparsers(dest="cmd", required=True)
+MAIN_HELP = """\
+Agent that finds counter-tests: for each wrong solution of a task, an input on which it
+gives a wrong answer, crashes or exceeds the time limit. Tests are found by the agent
+(stress, mutations, LLM strategies), never written by hand.
 
-    check = sub.add_parser("check", help="check a ready test against two solutions")
+Most used:
+  hacker contest                      the official judge: download tasks, find tests, submit
+  hacker solve TASKS --use-reference  a folder of tasks: tests into answers/<task>/*.txt
+  hacker pack answers --out submit.zip
+  hacker check TEST --reference REF --wrong WRONG
+
+Without --strategies, `contest` and `solve` run the ladder by themselves: free strategies
+(5 min per pair) → tl/targeted (10 min) → diff-gen/direct (15 min), each step only on the
+pairs left. `hacker <command> --help` lists every option.
+
+Environment (.env in the current folder is read; see .env.example):
+  HACK_TOKEN / HACK_TOKEN_FILE  team key of the judge (contest; also its LLM endpoint)
+  HACK_SERVER                   judge URL (default: https://hack-contest.hse-hack-club.ru)
+  HACK_MODEL                    judge's model (default: Qwen/Qwen3-Coder-Next)
+  LLM_BASE_URL, LLM_API_KEY, LLM_MODEL   any OpenAI-compatible model (solve/eval)
+  LLM_MAX_TOKENS, LLM_MAX_CONCURRENCY, LLM_CACHE (folder: reproducible reruns)
+Guide for a first run: docs/for-organizers.md.
+"""
+
+
+def _sub(sub, name: str, help: str, description: str = "", epilog: str = ""):
+    return sub.add_parser(
+        name,
+        help=help,
+        description=description or help,
+        epilog=epilog,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+
+
+def _version() -> str:
+    try:
+        from importlib.metadata import version
+
+        return version("hacker")
+    except Exception:  # noqa: BLE001 — running from a source tree without install
+        return "dev"
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        prog="hacker", description=MAIN_HELP, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("--version", action="version", version=f"hacker {_version()}")
+    sub = parser.add_subparsers(dest="cmd", required=True, metavar="command")
+
+    check = _sub(
+        sub,
+        "check",
+        "check a ready test against two solutions",
+        "Run the reference and the wrong solution on TEST and print the verdict\n"
+        "(COUNTER-TEST WA/RE/TL or no).",
+        "example:\n  hacker check tasks/example/test.txt --reference tasks/example/ref.py \\\n"
+        "    --wrong tasks/example/wrong_overflow.cpp --validator tasks/example/validator.py",
+    )
     check.add_argument("test", type=Path)
     check.add_argument("--reference", type=Path, required=True)
     check.add_argument("--wrong", type=Path, required=True)
@@ -347,15 +440,42 @@ def main(argv: list[str] | None = None) -> None:
     check.add_argument("--tl", type=float, default=2.0)
     check.set_defaults(func=_cmd_check)
 
-    solve = sub.add_parser("solve", help="find counter-tests for every wrong solution of a task")
+    solve = _sub(
+        sub,
+        "solve",
+        "find counter-tests for every wrong solution of a task",
+        "Find a counter-test for every wrong solution of a task or of a folder of tasks.\n"
+        "Task folder: statement.md, ref.* (author solution), wrong_*.{py,cpp,c,java},\n"
+        'optional meta.json {"time_limit": 2} — see tasks/README.md.\n'
+        "Without --strategies the ladder runs (3 steps, each on the pairs left).\n"
+        "Result: <out>/<task>/wrong_*.txt (the tests), report.json, <out>/summary.json.",
+        "examples:\n"
+        "  hacker solve tasks --use-reference --task-parallel 2      the ladder, all tasks\n"
+        "  hacker solve tasks/example --use-reference --strategies free   one quick pass\n"
+        "  hacker pack answers --out submit.zip                      <task>-<n>.in archive",
+    )
     solve.add_argument("task", type=Path, help="task folder or folder of tasks")
-    solve.add_argument("--out", default="answers")
+    solve.add_argument("--out", default="answers", help="answers folder (default: answers)")
     _solve_args(solve)
     _agent_args(solve)
     solve.set_defaults(func=_cmd_solve)
 
-    contest = sub.add_parser("contest", help="download, solve, pack and submit contest tests")
-    contest.add_argument("--out", type=Path, default=Path("data/contest"))
+    contest = _sub(
+        sub,
+        "contest",
+        "download, solve, pack and submit contest tests",
+        "The official judge end to end: download the tasks (statements, wrong solutions,\n"
+        "reference), find tests, upload each pair's test as soon as it is found, read the\n"
+        "verdicts and attack the pairs left with the next ladder step. Needs HACK_TOKEN.",
+        "examples:\n"
+        "  hacker contest                           all tasks, the ladder (3 rounds)\n"
+        "  hacker contest --only 2,9 --task-parallel 2\n"
+        "  hacker contest --dry-run --rounds 1      prepare files, upload nothing\n"
+        "  hacker watch                             progress screen in another terminal",
+    )
+    contest.add_argument(
+        "--out", type=Path, default=Path("data/contest"), help="workspace (default: data/contest)"
+    )
     contest.add_argument("--dry-run", action="store_true", help="prepare files without uploading")
     contest.add_argument(
         "--verified-only",
@@ -384,7 +504,7 @@ def main(argv: list[str] | None = None) -> None:
     # 400 candidates stopped stress-more after ~60 s of a 900 s pair (27.11, wrong_3-2).
     contest.set_defaults(func=_cmd_contest, use_reference=True, judge_runs=50000)
 
-    w = sub.add_parser("watch", help="judge table, our uploads and agent events, refreshed")
+    w = _sub(sub, "watch", "judge table, our uploads and agent events, refreshed")
     w.add_argument("--mine", default="", help="our task numbers to mark, e.g. 2,3,6,7")
     w.add_argument("--every", type=float, default=20, help="refresh period, s (0: once)")
     w.add_argument(
@@ -392,7 +512,15 @@ def main(argv: list[str] | None = None) -> None:
     )
     w.set_defaults(func=_cmd_watch)
 
-    ev = sub.add_parser("eval", help="offline metric on a task set")
+    ev = _sub(
+        sub,
+        "eval",
+        "offline metric on a task set",
+        "Solve a task set and grade every test independently with the reference.\n"
+        "Result: experiments/runs/<name>/results.json and a line for experiments/LOG.md.",
+        "example:\n"
+        "  hacker eval data/contest/<run>/tasks --name ladder-all --ladder --use-reference",
+    )
     ev.add_argument("tasks", type=Path)
     ev.add_argument("--name", required=True, help="experiment name, e.g. e0-baseline")
     ev.add_argument("--limit", type=int, default=0)
@@ -437,7 +565,7 @@ def main(argv: list[str] | None = None) -> None:
     fetch.add_argument("--max-wrong", type=int, default=5)
     fetch.set_defaults(func=_cmd_fetch)
 
-    pack = sub.add_parser("pack", help="pack answers/<task>/*.txt into a flat contest ZIP")
+    pack = _sub(sub, "pack", "pack answers/<task>/*.txt into a flat contest ZIP")
     pack.add_argument("answers", type=Path, help="answers directory from `hacker solve`")
     pack.add_argument("--out", type=Path, default=Path("submit.zip"))
     pack.add_argument("--verified-only", action="store_true", help="skip unverified guesses")

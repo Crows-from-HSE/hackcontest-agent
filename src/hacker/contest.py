@@ -98,6 +98,104 @@ def _status(r: dict) -> str:
     return "verified" if r.get("verified") else "guess"
 
 
+def solve_ladder(
+    make_agent: Callable[[int], Agent],
+    steps: int,
+    tasks: list[Task],
+    out: Path,
+    task_parallel: int = 1,
+    resume: bool = False,
+    deadline: float | None = None,
+    log: Callable[[str], None] = print,
+) -> dict:
+    """`hacker solve` without --strategies: the contest ladder on a folder of tasks.
+
+    Step i (`make_agent(i)`) attacks only the pairs without a verified test after the steps
+    before it and writes to `<out>/steps/step<i>`. The answer folder `<out>/<task>` gets,
+    per pair, the first verified test, else the latest guess — the same layout as one pass,
+    so `hacker pack` and the summary work unchanged. `resume` continues an interrupted run
+    step by step (finished step folders are read back, not solved again)."""
+    out.mkdir(parents=True, exist_ok=True)
+    started = time.perf_counter()
+    summary: dict = {}
+    for i in range(1, steps + 1):
+        best = _best_of_steps(out, i - 1)
+        todo = {
+            t.name: {
+                w.name for w in t.wrongs if _status(best.get((t.name, w.name), {})) != "verified"
+            }
+            for t in tasks
+        }
+        todo = {k: v for k, v in todo.items() if v}
+        log(f"=== ladder step {i}: {sum(map(len, todo.values()))} pairs left")
+        if not todo:
+            break
+        left = None if deadline is None else max(0.0, deadline - (time.perf_counter() - started))
+        summary = solve_all(
+            make_agent(i),
+            [t for t in tasks if t.name in todo],
+            out / "steps" / f"step{i}",
+            task_parallel=task_parallel,
+            resume=resume,
+            deadline=left,
+            log=log,
+            only=todo,
+        )
+        if summary.get("failed_tasks"):
+            log("failed in step " + str(i) + ": " + ", ".join(summary["failed_tasks"]))
+    _merge_steps(out, tasks, steps)
+    merged = collect(out, [t.name for t in tasks])
+    merged["by_step"] = dict(
+        Counter(r.get("step") for r in _best_of_steps(out, steps).values() if r.get("verified"))
+    )
+    (out / "summary.json").write_text(
+        json.dumps(merged, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    return merged
+
+
+def _best_of_steps(out: Path, steps: int) -> dict[tuple[str, str], dict]:
+    """(task, wrong) → the best result of steps 1..steps: first verified, else the latest
+    found, else the latest attempt. Each row remembers its step."""
+    best: dict[tuple[str, str], dict] = {}
+    for i in range(1, steps + 1):
+        for report in sorted((out / "steps" / f"step{i}").glob("*/report.json")):
+            data = json.loads(report.read_text(encoding="utf-8"))
+            for r in data.get("results", []):
+                key = (report.parent.name, r["wrong"])
+                old = best.get(key)
+                if old is not None and _status(old) == "verified":
+                    continue
+                if old is not None and _status(old) == "guess" and _status(r) == "empty":
+                    continue
+                best[key] = {**r, "step": i, "_context": data.get("context", {})}
+    return best
+
+
+def _merge_steps(out: Path, tasks: list[Task], steps: int) -> None:
+    best = _best_of_steps(out, steps)
+    for task in tasks:
+        rows = [(w, best.get((task.name, w.name))) for w in task.wrongs]
+        rows = [(w, r) for w, r in rows if r is not None]
+        if not rows:
+            continue
+        d = out / task.name
+        d.mkdir(parents=True, exist_ok=True)
+        for _w, r in rows:
+            answer = out / "steps" / f"step{r['step']}" / task.name / f"{Path(r['wrong']).stem}.txt"
+            target = d / f"{Path(r['wrong']).stem}.txt"
+            if r.get("found") and answer.exists():
+                target.write_text(answer.read_text(encoding="utf-8"), encoding="utf-8")
+            elif target.exists():
+                target.unlink()
+        context = rows[-1][1].get("_context", {})
+        results = [{k: v for k, v in r.items() if k != "_context"} for _, r in rows]
+        (d / "report.json").write_text(
+            json.dumps({"context": context, "results": results}, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+
 def _why(r: dict) -> str:
     """Why a pair has no verified test: an explicit verdict or its most frequent judge result."""
     if _status(r) == "verified":
