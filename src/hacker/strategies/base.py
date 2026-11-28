@@ -257,9 +257,10 @@ class Session:
     # 4 s there). Not provable locally, but a better fallback guess than none.
     SLOW_SHARE = 0.1  # of the time limit
     SLOW_RATIO = 20.0  # times the reference
-    # 28.11, wrong_9-3: 1.49 s at a 4 s TL threshold, 3.9x the reference (1 MiB of short
-    # lines); 0.4 dropped it. Guesses cost nothing on this judge, a miss is only a submission.
-    NEAR_SHARE = 0.25
+    # 28.11, wrong_9-3 on 1 MiB of short lines: 1.05 s at a 4 s TL threshold, 8x the
+    # reference; 0.4 and then 0.25 dropped it under load and a 25-byte test went instead.
+    # Suspects are ranked by time anyway (slowest first), so a low bar only adds candidates.
+    NEAR_SHARE = 0.1
     NEAR_RATIO = 3.0
 
     def _remember_slow(self, test: str, res: JudgeResult) -> None:

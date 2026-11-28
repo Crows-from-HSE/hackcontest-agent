@@ -1185,3 +1185,28 @@ def test_oversized_generator_profile_is_reported_in_bytes(tmp_path):
     working, problem = Analyzer(FakeLLM(lambda m: ""))._generator_profiles(gen, ctx)
     assert "max" not in working and "tiny" in working
     assert "printed 303 bytes, the judge limit is 100 bytes" in problem
+
+
+def test_slowest_input_is_the_slow_guess(tmp_path):
+    """28.11, wrong_9-3 at a 4 s threshold: 1 MiB of short lines (1.0 s, 8x the reference)
+    must win over a tiny input that only pays the solution's fixed start-up cost."""
+    from dataclasses import replace
+
+    from hacker.analysis import TaskContext
+    from hacker.judge import JudgeResult
+    from hacker.runner import RunResult, Solution, Verdict
+    from hacker.strategies.base import Session
+
+    task = replace(Task.load(EXAMPLE), time_limit=4.0)
+    ctx = TaskContext(task=task, workdir=tmp_path, oracle_is_reference=True)
+    s = Session(ctx=ctx, wrong=Solution.from_code("print(0)\n", ".py"), llm=FakeLLM([]))
+
+    def res(wrong, ref):
+        ok = Verdict.OK
+        return JudgeResult(
+            False, "wrong solution passed", True, RunResult(ok, time=ref), RunResult(ok, time=wrong)
+        )
+
+    s._remember_slow("8\n1\n", res(0.75, 0.02))
+    s._remember_slow("524272\n4\n", res(0.98, 0.13))
+    assert s.best_suspect()[0] == "524272\n4\n"
