@@ -48,7 +48,7 @@
   неверные решения), генератор, чекер для «выведите любой»
         │
         ▼
-  стратегии по умолчанию для solve и eval:
+  стратегии одного прохода (eval, solve --strategies default):
   samples → stress → slow-probe → mutate → diff-gen → targeted → direct → tl → max → stress-more
   (пока впереди есть LLM-стратегии, им резервируется 40% времени пары)
         │ каждый кандидат
@@ -90,6 +90,8 @@ tests/               тесты
 ```
 
 ## Быстрый старт
+
+Проверяющим: пошаговая инструкция первого запуска — [docs/for-organizers.md](docs/for-organizers.md).
 
 Агенту нужен Python 3.11 или новее. Для решений на C и C++ нужны `gcc` и `g++` в `PATH`. На Windows подходит MinGW-w64. Для Java нужны `javac` и `java` из JDK.
 
@@ -135,7 +137,7 @@ hacker check tasks/example/test.txt --reference tasks/example/ref.py \
 
 Флаг `--strategies free` выбирает `samples,max,stress,slow-probe,mutate,stress-more`. Эти стратегии не делают отдельных запросов модели внутри пары. Анализ задачи обращается к модели. Флаг `--no-fallback` отключает сохранение догадки после поиска.
 
-По умолчанию `contest` проходит три ступени для оставшихся пар. Сначала `free`, затем `tl,targeted,stress-more`, затем `diff-gen,direct,tl,stress-more`. Явный `--strategies` выбирает режим первого раунда и переключает стандартное число раундов на два. `--rounds` задаёт число раундов явно.
+Без `--strategies` команды `contest` и `solve` проходят три ступени для оставшихся пар (`solve` пишет итог в `<out>/<задача>/`, находки ступеней — в `<out>/steps/`). Сначала `free`, затем `tl,targeted,stress-more`, затем `diff-gen,direct,tl,stress-more`. Явный `--strategies` у `contest` выбирает режим первого раунда и переключает стандартное число раундов на два, у `solve` — один проход. `--rounds` задаёт число раундов явно.
 
 ```bash
 hacker solve tasks/example --use-reference --strategies free --no-fallback --out .cache/answers

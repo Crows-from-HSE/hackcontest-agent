@@ -126,3 +126,33 @@ def test_pack_answers_skips_names_the_system_rejects(tmp_path):
     assert packed == ["7-3.in"]
     assert any("already packed" in w for w in skipped)
     assert any("gcd/wrong_1.txt" in w for w in skipped)
+
+
+def test_solve_ladder_attacks_only_pairs_left_and_merges_answers(tmp_path):
+    """`hacker solve` without --strategies: step 1 finds nothing (no time), step 2 finds
+    the test; the answer folder has it with its step, as one pass would."""
+    from hacker.contest import solve_ladder
+    from hacker.strategies.base import Budget
+
+    tasks_dir = tmp_path / "tasks"
+    shutil.copytree(EXAMPLE, tasks_dir / "example")
+    seen: list[int] = []
+
+    def make_agent(i: int) -> Agent:
+        seen.append(i)
+        return Agent(
+            FakeLLM(fake),
+            strategies=["samples", "stress", "max"],
+            budget=Budget(seconds=0.0 if i == 1 else 60.0),
+            workdir=tmp_path / "w",
+            fallback=False,
+        )
+
+    out = tmp_path / "answers"
+    summary = solve_ladder(make_agent, 3, load_tasks(tasks_dir), out, log=lambda _m: None)
+    assert seen == [1, 2]  # nothing left for step 3
+    assert summary["verified"] == 1 and summary["by_step"] == {2: 1}
+    assert (out / "example" / "wrong_overflow.txt").exists()
+    report = json.loads((out / "example" / "report.json").read_text(encoding="utf-8"))
+    assert report["results"][0]["step"] == 2
+    assert (out / "steps" / "step1" / "example" / "report.json").exists()
