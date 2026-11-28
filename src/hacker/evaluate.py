@@ -348,6 +348,10 @@ def evaluate_ladder(
         return {"pairs": 0}
     summary = _summary(agent, rows, name, len(tasks), started, llm_before, partial=False)
     summary["by_step"] = dict(Counter(r["step"] for r in rows if r["graded"]))
-    summary["strategies"] = ["ladder", *(list(getattr(s, "strategies", [s])) for s in steps)]
+    # Flat strings: log_row joins them into the LOG line.
+    summary["strategies"] = [
+        "ladder",
+        *("+".join(map(str, getattr(s, "strategies", [s]))) for s in steps),
+    ]
     _write_results(out, summary, rows)
     return summary
