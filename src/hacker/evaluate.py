@@ -275,3 +275,79 @@ def progress(runs_root: Path, only_active: bool = False) -> str:
             continue
         lines.append(f"{name:18} {len(done):>4}/{total:<4} заявлено {claimed:>4}  {state}")
     return "\n".join(lines) or "нет прогонов"
+
+
+def evaluate_ladder(
+    make_agent,
+    steps,
+    tasks: list[Task],
+    name: str,
+    out_root: Path,
+    task_parallel: int = 1,
+    log=print,
+) -> dict:
+    """The contest ladder offline: each step attacks only the pairs the grader has not
+    accepted yet, and tests it rejected are excluded (`Agent.rejected`), as the contest
+    judge's verdicts do in `hacker contest`. `make_agent(step)` builds the step's agent.
+    One row per pair: the first graded hack, else the last attempt; `step` says which."""
+    from hacker.strategies.base import test_digest
+
+    out = out_root / name
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "plan.json").write_text(
+        json.dumps({"tasks": len(tasks), "pairs": sum(len(t.wrongs) for t in tasks)}),
+        encoding="utf-8",
+    )
+    best: dict[tuple[str, str], dict] = {}
+    rejected: dict[str, set[str]] = {}
+    started = time.perf_counter()
+    agent = None
+    llm_before = None
+    lock = threading.Lock()
+    for i, step in enumerate(steps, 1):
+        todo = {
+            t.name: {w.name for w in t.wrongs if not best.get((t.name, w.name), {}).get("graded")}
+            for t in tasks
+        }
+        todo = {k: v for k, v in todo.items() if v}
+        log(f"=== ladder step {i}: {sum(map(len, todo.values()))} pairs left")
+        if not todo:
+            break
+        agent = make_agent(step)
+        llm_before = llm_before or agent.llm.stats.as_dict()
+        agent.rejected = {k: frozenset(v) for k, v in rejected.items()}
+
+        def run_task(task: Task, agent=agent, i=i, todo=todo) -> None:
+            for r in agent.solve(task, out_dir=out / f"answers-step{i}", only=todo[task.name]):
+                row = r.as_dict()
+                row["label"] = task.wrong_label(task.root / r.wrong)
+                row["step"] = i
+                if r.found and r.test is not None:
+                    row["graded"], row["grade_reason"] = grade(task, task.root / r.wrong, r.test)
+                else:
+                    row["graded"], row["grade_reason"] = False, "no test"
+                key = (task.name, r.wrong)
+                with lock:
+                    if row["graded"] or not best.get(key, {}).get("graded"):
+                        best[key] = row
+                    if r.found and r.test is not None and not row["graded"]:
+                        rejected.setdefault(f"{task.name}/{r.wrong}", set()).add(
+                            test_digest(r.test)
+                        )
+
+        with ThreadPoolExecutor(max(1, task_parallel)) as pool:
+            for future in [pool.submit(run_task, t) for t in tasks if t.name in todo]:
+                future.result()
+        rows = list(best.values())
+        summary = _summary(agent, rows, name, len(tasks), started, llm_before, partial=True)
+        summary["by_step"] = dict(Counter(r["step"] for r in rows if r["graded"]))
+        _write_results(out, summary, rows)
+        log(f"step {i}: {summary['hacked']} of {summary['pairs']} hacked so far")
+    rows = list(best.values())
+    if agent is None:
+        return {"pairs": 0}
+    summary = _summary(agent, rows, name, len(tasks), started, llm_before, partial=False)
+    summary["by_step"] = dict(Counter(r["step"] for r in rows if r["graded"]))
+    summary["strategies"] = ["ladder", *(list(getattr(s, "strategies", [s])) for s in steps)]
+    _write_results(out, summary, rows)
+    return summary
