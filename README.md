@@ -92,6 +92,7 @@ tests/               тесты
 ## Быстрый старт
 
 Проверяющим: пошаговая инструкция первого запуска — [docs/for-organizers.md](docs/for-organizers.md).
+Как агент устроен, простыми словами — [docs/how-it-works.md](docs/how-it-works.md).
 
 Агенту нужен Python 3.11 или новее. Для решений на C и C++ нужны `gcc` и `g++` в `PATH`. На Windows подходит MinGW-w64. Для Java нужны `javac` и `java` из JDK.
 
