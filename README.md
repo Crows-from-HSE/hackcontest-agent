@@ -10,7 +10,7 @@
 
 1. он удовлетворяет ограничениям задачи;
 2. эталонное решение отрабатывает на нём корректно;
-3. неверное решение на нём падает.
+3. проверяемое решение выдаёт неверный ответ, завершается с ошибкой или превышает лимит времени.
 
 Для соревновательных прогонов все команды используют одну и ту же открытую модель от ФКН.
 Контр-тесты для сабмитов должна генерировать система, вручную их писать нельзя.
@@ -48,19 +48,19 @@
   неверные решения), генератор, чекер для «выведите любой»
         │
         ▼
-  стратегии, от дешёвых к дорогим:
-  samples → stress → slow-probe → mutate → diff-gen → targeted → direct → tl → max
-  (бесплатные останавливаются на 60% бюджета пары: остальное — LLM-стратегиям)
+  стратегии по умолчанию для solve и eval:
+  samples → stress → slow-probe → mutate → diff-gen → targeted → direct → tl → max → stress-more
+  (пока впереди есть LLM-стратегии, им резервируется 40% времени пары)
         │ каждый кандидат
         ▼
-  judge: валидатор → неверное решение (WA/RE/TL) → оракул → чекер
+  judge: проверка входа, запуск программ, сравнение вывода и подтверждение RE/TL
         │
         ▼
      контр-тест
 ```
 
-Подробности и принятые решения: [`docs/architecture.md`](docs/architecture.md).
-Что делать в день контеста: [`docs/contest-day.md`](docs/contest-day.md).
+Устройство пайплайна и принятые решения описаны в [архитектуре](docs/architecture.md).
+Работа с официальной платформой описана в [инструкции на день контеста](docs/contest-day.md).
 
 ## Структура
 
@@ -74,11 +74,14 @@ src/hacker/          код агента
   llm.py, prompts.py клиент модели и промпты
   agent.py           оркестратор одной задачи
   contest.py         hacker solve: много задач, параллельно, с продолжением и итогом
+  ladder.py          последовательность режимов для оставшихся пар
+  online.py          каталог, лимиты, раунды и отправки официальному судье
+  watch.py           экран прогресса официального судьи и локального прогона
   importer.py        файлы организаторов (md/html/pdf/json) → папки задач
   evaluate.py        офлайн-метрика и отчёты
   datasets.py        сборка офлайн-набора из CodeContests
   awake.py           не даёт системе уснуть во время прогона
-  cli.py             точка входа (solve / import / eval / report / progress / check / fetch-cc)
+  cli.py             команды запуска, оценки, проверки, импорта и упаковки
 tasks/               локальные задачи для отладки (условие, эталон, неверные решения)
 experiments/         журнал экспериментов и результаты
 docs/                архитектура, материалы к защите
@@ -88,27 +91,65 @@ tests/               тесты
 
 ## Быстрый старт
 
+Агенту нужен Python 3.11 или новее. Для решений на C и C++ нужны `gcc` и `g++` в `PATH`. На Windows подходит MinGW-w64. Для Java нужны `javac` и `java` из JDK.
+
+На Linux и macOS выполни команды из корня клона.
+
 ```bash
-git clone https://github.com/Crows-from-HSE/hackcontest-agent.git
-cd hackcontest-agent
-python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev,data]"
-pytest
-
-# офлайн-набор из CodeContests и замер
-hacker fetch-cc --split valid --out data/cc_valid
-hacker eval data/cc_valid --limit 10 --name my-experiment
-hacker report experiments/runs/*/
-
-# найти контр-тесты: одна задача или папка задач (день контеста — docs/contest-day.md)
-hacker solve tasks/example --out answers
-
-# онлайн-этап: задачи из API → контр-тесты → отправка после каждой задачи, 2 раунда
-# (HACK_TOKEN в .env; подробно — docs/contest-day.md)
-hacker contest --strategies free
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[dev]'
+hacker --help
 ```
 
-Ключи и адрес модели кладём в `.env` (образец в `.env.example`). Сам `.env` не коммитим.
+На Windows можно использовать Python из виртуального окружения напрямую.
+
+```powershell
+python -m venv .venv
+$py = (Resolve-Path .venv/Scripts/python.exe).Path
+& $py -m pip install -e '.[dev]'
+$env:PYTHONUTF8 = '1'
+& $py -m hacker.cli --help
+```
+
+Для быстрой проверки без настройки модели запусти встроенный тест. Ожидаемая строка — `COUNTER-TEST WA`. В PowerShell вместо `hacker` можно использовать `& $py -m hacker.cli`.
+
+```bash
+hacker check tasks/example/test.txt --reference tasks/example/ref.py \
+  --wrong tasks/example/wrong_overflow.cpp --validator tasks/example/validator.py
+```
+
+Ключ и адрес локальной модели задаются в `.env`, командный ключ судьи — через `HACK_TOKEN` или `HACK_TOKEN_FILE`. [Образец окружения](.env.example) · [Настройка модели](docs/models.md)
+
+## Режимы запуска
+
+| Команда | Для чего |
+| --- | --- |
+| `hacker check` | Проверить один готовый вход на эталоне и проверяемом решении |
+| `hacker solve` | Запустить поиск на папке задачи или набора задач. Добавь `--use-reference`, чтобы использовать предоставленный эталон при поиске |
+| `hacker eval` | Сравнить стратегии через независимую проверку эталоном. `--ladder` воспроизводит последовательность режимов контеста |
+| `hacker report` и `hacker progress` | Сравнить отчёты экспериментов и посмотреть состояние локального прогона |
+| `hacker import` и `hacker pack` | Подготовить папки задач из выданных материалов или упаковать результаты в ZIP |
+| `hacker fetch-cc` | Собрать локальный набор CodeContests. Для скачивания установи дополнение `.[data]` |
+| `hacker contest` и `hacker watch` | Работать с официальным судьёй и смотреть вердикты. `--dry-run` готовит файлы без отправки |
+
+Флаг `--strategies free` выбирает `samples,max,stress,slow-probe,mutate,stress-more`. Эти стратегии не делают отдельных запросов модели внутри пары. Анализ задачи обращается к модели. Флаг `--no-fallback` отключает сохранение догадки после поиска.
+
+По умолчанию `contest` проходит три ступени для оставшихся пар. Сначала `free`, затем `tl,targeted,stress-more`, затем `diff-gen,direct,tl,stress-more`. Явный `--strategies` выбирает режим первого раунда и переключает стандартное число раундов на два. `--rounds` задаёт число раундов явно.
+
+```bash
+hacker solve tasks/example --use-reference --strategies free --no-fallback --out .cache/answers
+
+python -m pip install -e '.[data]'
+hacker fetch-cc --split valid --out data/cc_valid --max-problems 40
+hacker eval data/cc_valid --limit 10 --name local-ladder --ladder
+hacker report experiments/runs/local-ladder
+
+hacker contest --only 2 --dry-run --rounds 1
+hacker watch --mine 2 --every 0
+```
+
+`solve` пишет входы и `report.json` по каждой задаче и общую сводку `summary.json`. Для A/B сравнения `eval` сохраняет независимое подтверждение и статистику стратегий в `experiments/runs/<имя>/results.json`. [Формат локальной задачи](tasks/README.md) · [Журнал экспериментов](experiments/LOG.md)
 
 ## Команда
 
