@@ -21,12 +21,17 @@ PROBLEM STATEMENT:
 Answer with one ```json block of the form:
 {{
   "input_format": "line-by-line description of the input",
-  "constraints": ["every numeric/structural constraint, e.g. 1 <= n <= 2*10^5", "..."],
+  "constraints": ["every numeric/structural constraint the Input section states, e.g.
+                  1 <= n <= 2*10^5", "..."],
   "multitest": true or false (is there a number of test cases t at the start?),
   "answer_unique": true or false (is the correct output uniquely determined by the input? false
                    if the statement says 'print any', 'if there are several answers', etc.),
   "float_output": true or false (is the answer a real number checked with tolerance?)
-}}"""
+}}
+List a constraint only if the Input section states it. Do not derive relations from the story
+or the output section (a floor number at most the number of floors, an index at most a count):
+inputs that break such relations are valid, and the output section often says what to print
+for them."""
 
 VALIDATOR = """Write a strict input validator for this problem in Python 3.
 
