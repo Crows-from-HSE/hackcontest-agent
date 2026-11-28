@@ -648,6 +648,17 @@ class Analyzer:
                     )
                     break
                 test = normalize_test(res.stdout)
+                size, limit = len(test.encode()), ctx.task.meta.get("input_limit_bytes")
+                if limit and size > limit:
+                    # The validator only says "too big" and the model sees 400 characters: it
+                    # did not fix 1.24 MB against 1 MiB in all attempts (28.11, task 9).
+                    bad += 1
+                    problem = (
+                        f"profile {profile!r} printed {size} bytes, the judge limit is {limit} "
+                        f"bytes ({size - limit} too many): print fewer or shorter items, count "
+                        "every character of a line (a minus sign too) and its newline"
+                    )
+                    continue
                 err = ctx.validation_error(test) if ctx.validator_trusted else ""
                 if err:
                     bad += 1

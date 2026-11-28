@@ -1168,3 +1168,20 @@ def test_input_byte_limit_reaches_the_prompts(tmp_path):
         Analyzer(FakeLLM(lambda m: spec)).build_spec(ctx)
         assert "1 <= n <= 100" in ctx.spec_text
         assert ("at most 1048576 bytes" in ctx.spec_text) == expect
+
+
+def test_oversized_generator_profile_is_reported_in_bytes(tmp_path):
+    """A max test above the judge's input limit is refused with its size and the limit."""
+    from dataclasses import replace
+
+    from hacker.analysis import Analyzer, TaskContext
+    from hacker.runner import Solution
+
+    gen = Solution.from_code(
+        "import sys\nprint(1)\nprint('7' * (300 if sys.argv[2] == 'max' else 1))\n", ".py"
+    )
+    task = replace(Task.load(EXAMPLE), meta={"input_limit_bytes": 100})
+    ctx = TaskContext(task=task, workdir=tmp_path)
+    working, problem = Analyzer(FakeLLM(lambda m: ""))._generator_profiles(gen, ctx)
+    assert "max" not in working and "tiny" in working
+    assert "printed 303 bytes, the judge limit is 100 bytes" in problem
