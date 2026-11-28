@@ -264,3 +264,15 @@ def test_python_solutions_read_numbers_longer_than_4300_digits(tmp_path):
     sol = Solution.from_code("print(len(str(int(input()))))\n", ".py", name="big.py")
     res = sol.run("7" * 5000 + "\n", 10.0)
     assert res.ok and res.stdout.strip() == "5000"
+
+
+def test_speed_changing_python_variables_do_not_reach_solutions():
+    """28.11: PYTHONUNBUFFERED=1 for a live log made the reference of task 9 6x slower."""
+    import os
+    import subprocess
+    import sys
+
+    code = "import hacker.runner as r; print(sorted(k for k in r._SPEED_VARS if k in r.CHILD_ENV))"
+    env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONDEVMODE": "1"}
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+    assert out.stdout.strip() == "[]", out.stderr

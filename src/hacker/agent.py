@@ -171,7 +171,7 @@ class Agent:
         """
         suspect = session.best_suspect()
         if suspect is not None:
-            session.submit_unverified(suspect[0], "fallback:suspect")
+            session.submit_unverified(suspect[0], "fallback:suspect", why=suspect[1])
             return
         try:
             test = Naive.ask(session, deadline=time.perf_counter() + self.FALLBACK_SECONDS)

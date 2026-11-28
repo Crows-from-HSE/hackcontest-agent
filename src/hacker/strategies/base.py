@@ -29,6 +29,8 @@ class Attempt:
     counter: bool
     size: int
     oracle: str = ""
+    seconds: float | None = None  # the wrong solution's run, when it ran
+    ref_seconds: float | None = None
 
 
 def test_digest(test: str) -> str:
@@ -201,7 +203,15 @@ class Session:
             lone = isinstance(oracle, ConsensusOracle) and len(oracle.solutions) == 1
             self._peer_check_wa(test, res, lone_brute=lone)
         self.attempts.append(
-            Attempt(origin, res.reason, res.is_counter_test, len(test), getattr(oracle, "name", ""))
+            Attempt(
+                origin,
+                res.reason,
+                res.is_counter_test,
+                len(test),
+                getattr(oracle, "name", ""),
+                round(res.wrong.time, 3) if res.wrong is not None else None,
+                round(res.ref.time, 3) if res.ref is not None else None,
+            )
         )
         if not res.is_counter_test and res.valid:
             self._remember_suspect(test, res)
@@ -364,12 +374,13 @@ class Session:
             res.is_counter_test = False
             res.reason = "WA rejected: a single brute force and no peer agrees with it"
 
-    def submit_unverified(self, test: str, origin: str) -> None:
+    def submit_unverified(self, test: str, origin: str, why: str = "") -> None:
         """Baseline only: accept a test without any local check."""
         test = normalize_test(test)
         if self.found_test is None and test_digest(test) not in self.rejected:
             self.found_test, self.found_by = test, origin
-            self.attempts.append(Attempt(origin, "unverified", True, len(test)))
+            result = f"unverified: {why}" if why else "unverified"
+            self.attempts.append(Attempt(origin, result, True, len(test)))
 
     def feedback(self, res: JudgeResult | None, test: str | None) -> str:
         """Human-readable judge report for the LLM feedback loop."""
