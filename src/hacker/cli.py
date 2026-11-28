@@ -111,11 +111,26 @@ def _cmd_contest(args: argparse.Namespace) -> None:
                 model=CONTEST_MODEL,
                 extra_body=None,
                 rate_limit_retries=max(cfg.rate_limit_retries, 20),
+                # tl answers reasoned past 4096 tokens and lost the program (28.11, task 9);
+                # the output quota (500k/hour) is not the bottleneck, the input one is.
+                max_tokens=max(cfg.max_tokens, 8192),
             )
         )
         args.workdir = args.workdir or run / "work"
 
+        from hacker.ladder import LADDER, step_args, step_for_round
+
+        ladder = args.strategies is None  # no --strategies: the agent escalates by itself
+
         def agent_for_round(rnd: int):
+            if ladder:
+                step = step_for_round(rnd)
+                print(
+                    f"ladder step {min(rnd, len(LADDER))}: {','.join(step.strategies)}, "
+                    f"{step.seconds:g} s and {step.llm_calls} LLM calls per pair",
+                    flush=True,
+                )
+                return _agent(step_args(args, step), llm=llm)
             if rnd == 1:
                 return _agent(args, llm=llm)
             # Pairs left after a round: the full system with more time, rejected tests excluded.
@@ -131,7 +146,7 @@ def _cmd_contest(args: argparse.Namespace) -> None:
             limits,
             run,
             agent_for_round,
-            rounds=args.rounds,
+            rounds=args.rounds or (len(LADDER) if ladder else 2),
             task_parallel=args.task_parallel,
             resume=args.resume,
             deadline=args.deadline * 60 if args.deadline else None,
@@ -160,6 +175,25 @@ def _cmd_eval(args: argparse.Namespace) -> None:
     if args.only:
         tasks = [t for t in tasks if t.name in set(args.only.split(","))]
     tasks = tasks[: args.limit] if args.limit else tasks
+    if args.ladder:
+        from hacker.evaluate import evaluate_ladder
+        from hacker.ladder import LADDER, step_args
+        from hacker.llm import LLM
+
+        llm = LLM.from_env()
+        # Contest conditions: time is the limit, not 400 candidates (stress-more, #109).
+        args.judge_runs = max(args.judge_runs, 50000)
+        summary = evaluate_ladder(
+            lambda step: _agent(step_args(args, step), llm=llm),
+            LADDER,
+            tasks,
+            args.name,
+            Path(args.out),
+            task_parallel=args.task_parallel,
+        )
+        print(json.dumps(summary, indent=2, ensure_ascii=False))
+        print("\nСтрока для experiments/LOG.md:\n" + log_row(summary))
+        return
     agent = _agent(args)
     summary = evaluate(
         agent,
@@ -323,8 +357,8 @@ def main(argv: list[str] | None = None) -> None:
     contest.add_argument(
         "--rounds",
         type=int,
-        default=2,
-        help="rounds: each attacks only the pairs the judge has not credited yet",
+        default=None,
+        help="rounds (default: the ladder's 3 steps; 2 with --strategies)",
     )
     contest.add_argument(
         "--next-strategies",
@@ -366,6 +400,11 @@ def main(argv: list[str] | None = None) -> None:
         help="continue an interrupted run: keep tasks already in results.json",
     )
     _agent_args(ev)
+    ev.add_argument(
+        "--ladder",
+        action="store_true",
+        help="the contest ladder: free → tl/targeted → diff-gen/direct on the pairs left",
+    )
     ev.set_defaults(func=_cmd_eval)
 
     imp = sub.add_parser("import", help="organizers' problems (md/html/pdf/json) → task folders")
