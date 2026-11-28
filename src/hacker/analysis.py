@@ -291,6 +291,9 @@ class Analyzer:
     ):
         # task name → (input, wrong solution) the contest judge accepted (TaskContext)
         self.judge_accepted: dict[str, list[tuple[str, Path]]] = {}
+        # Ladder step: a later step asks for a NEW generator (another cache key), so stress
+        # sees other random inputs (28.11: one generator missed 6-1, 6-5 and 8-5 in all steps).
+        self.generator_variant = 0
         self.sample_tl = sample_tl
         self.llm = llm
         self.use_reference = use_reference
@@ -334,7 +337,10 @@ class Analyzer:
             else:
                 lesson = f"\n\nIMPORTANT: a previous attempt was wrong: {problem}\nAvoid this."
                 msg, hist, temp = prompt + lesson, [], 0.8
-            answer, code = self.ask_code(msg, tag, sample=attempt, history=hist, temperature=temp)
+            sample = attempt + (100 * self.generator_variant if tag == "generator" else 0)
+            if tag == "generator" and self.generator_variant and attempt == 0:
+                temp = 0.8  # a different generator, not the cached one
+            answer, code = self.ask_code(msg, tag, sample=sample, history=hist, temperature=temp)
             history = [
                 *hist,
                 {"role": "user", "content": msg},

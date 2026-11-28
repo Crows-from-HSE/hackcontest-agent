@@ -33,6 +33,12 @@ def step_for_round(rnd: int, ladder: tuple[Step, ...] = LADDER) -> Step:
     return ladder[min(rnd, len(ladder)) - 1]
 
 
+def new_generator_for_step(agent, rnd: int) -> None:
+    """Steps after the first ask the model for another generator (see Analyzer)."""
+    if hasattr(agent, "analyzer"):
+        agent.analyzer.generator_variant = max(0, min(rnd, len(LADDER)) - 1)
+
+
 def step_args(args: argparse.Namespace, step: Step) -> argparse.Namespace:
     """A copy of the CLI arguments with this step's strategies and budgets."""
     out = argparse.Namespace(**vars(args))
