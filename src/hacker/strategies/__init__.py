@@ -10,6 +10,7 @@ Order is cheap → expensive (research/prompt-recipes.md, «Порядок вы�
               (after stress: generated max inputs are less reliable — GLM 1551_C/wrong_4 got a
               TL on an invalid max input before stress could find the real WA)
     mutate    structure-preserving mutations of samples  0 LLM calls
+    ref-values  integers the Python reference computes, in place of sample numbers  0 calls
     diff-gen  brute + wrong side by side → generator of the suspicious family,
               60 seeds against the oracle                1–2 calls (alone: 117/125 hard-25,
               direct alone 98/125, LOG №26–27)
@@ -26,7 +27,15 @@ so the LLM strategies always get their turn (#75).
 from __future__ import annotations
 
 from hacker.strategies.base import Session, Strategy
-from hacker.strategies.basic import MaxStress, Mutate, Samples, SlowProbe, Stress, StressMore
+from hacker.strategies.basic import (
+    MaxStress,
+    Mutate,
+    RefValues,
+    Samples,
+    SlowProbe,
+    Stress,
+    StressMore,
+)
 from hacker.strategies.llm import DiffGen, Direct, Naive, Targeted, TimeLimit
 
 ALL: dict[str, type[Strategy]] = {
@@ -34,6 +43,7 @@ ALL: dict[str, type[Strategy]] = {
     "slow-probe": SlowProbe,
     "stress": Stress,
     "mutate": Mutate,
+    "ref-values": RefValues,
     "targeted": Targeted,
     "direct": Direct,
     "diff-gen": DiffGen,
@@ -49,6 +59,7 @@ DEFAULT_ORDER = [
     "stress",
     "slow-probe",
     "mutate",
+    "ref-values",
     "diff-gen",
     "targeted",
     "direct",
@@ -62,7 +73,7 @@ PRESETS = {
     # "max" right after the samples: 4 inputs, and a slow wrong solution can spend the whole
     # budget on small stress tests first (28.11, wrong_9-3: 0.75 s per run, 106 runs in 300 s,
     # no max input ever ran).
-    "free": ["samples", "max", "stress", "slow-probe", "mutate", "stress-more"],
+    "free": ["samples", "max", "stress", "slow-probe", "mutate", "ref-values", "stress-more"],
     "default": DEFAULT_ORDER,
 }
 

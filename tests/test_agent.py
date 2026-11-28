@@ -1,6 +1,7 @@
 """End-to-end pipeline on the example task with a scripted LLM (no network)."""
 
 import json
+import math
 from pathlib import Path
 
 from hacker.agent import Agent
@@ -414,6 +415,7 @@ def test_strategy_presets():
         "stress",
         "slow-probe",
         "mutate",
+        "ref-values",
         "stress-more",
     ]
     assert resolve_strategies("a, b") == ["a", "b"]
@@ -1239,3 +1241,57 @@ def test_mutate_sets_a_field_to_another_field_plus_one():
     outs = [mutate("89 20 41 1 11\n", rng, [1, 10**6]).split() for _ in range(3000)]
     # N2 := M + 1 with M kept: the input that hacks wrong_1-5
     assert any(o[1] == "20" and o[4] == "21" for o in outs if len(o) == 5)
+
+
+def test_candidates_above_the_input_limit_are_dropped(tmp_path):
+    """The judge refuses them on upload; they must not become the slowest guess either."""
+    from dataclasses import replace
+
+    from hacker.analysis import TaskContext
+    from hacker.runner import Solution
+    from hacker.strategies.base import Session
+
+    ref = Solution.from_code("print(sum(map(int, input().split())))\n", ".py", "r.py")
+    wrong = Solution.from_code("print(0)\n", ".py", name="w.py")
+    task = replace(Task.load(EXAMPLE), meta={"input_limit_bytes": 10})
+    ctx = TaskContext(task=task, workdir=tmp_path, oracle=ref, oracle_is_reference=True)
+    s = Session(ctx=ctx, wrong=wrong, llm=FakeLLM([]))
+    assert s.check("1 2 3 4 5 6 7\n", "stress") is None
+    assert s.attempts[-1].result.startswith("invalid input: larger than")
+    assert s.check("1 2\n", "stress").is_counter_test
+
+
+def test_ref_values_finds_a_value_only_the_reference_computes(tmp_path):
+    """A wrong solution knows a table of small values; the reference computes them all."""
+    from hacker.analysis import TaskContext
+    from hacker.runner import Solution
+    from hacker.strategies.base import Session
+    from hacker.strategies.basic import RefValues
+
+    task_dir = tmp_path / "t"
+    task_dir.mkdir()
+    (task_dir / "statement.md").write_text(
+        "Is n a power of 3? 1 <= n <= 10^30.\n", encoding="utf-8"
+    )
+    # Like the reference of task 9: the whole table up to the constraint, then a lookup.
+    ref = (
+        "n = int(input())\npowers = set()\np = 1\nwhile p <= 10 ** 30:\n"
+        "    powers.add(p)\n    p *= 3\nprint('YES' if n in powers else 'NO')\n"
+    )
+    (task_dir / "ref.py").write_text(ref, encoding="utf-8")
+    wrong = "n = int(input())\nprint('YES' if n in {3 ** k for k in range(20)} else 'NO')\n"
+    (task_dir / "wrong_1.py").write_text(wrong, encoding="utf-8")
+    task = Task.load(task_dir)
+    ctx = TaskContext(
+        task=task,
+        workdir=tmp_path,
+        oracle=Solution(task.reference),
+        oracle_is_reference=True,
+        validator_trusted=True,
+        samples=[("10\n", "NO\n")],
+    )
+    s = Session(ctx=ctx, wrong=Solution(task.wrongs[0]), llm=FakeLLM([]))
+    RefValues().run(s)
+    assert s.found is not None and s.found.reason == "WA"
+    assert int(s.found_test) == 3 ** int(round(math.log(int(s.found_test), 3)))
+    assert int(s.found_test) >= 3**20

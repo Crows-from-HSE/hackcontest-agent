@@ -219,6 +219,7 @@ class TaskContext:
     # Shared by the 5 pairs of the task: deterministic runs, and tests that hacked a sibling.
     run_cache: RunCache = field(default_factory=RunCache)
     shared_hacks: list[str] = field(default_factory=list)
+    ref_values: list[str] | None = None  # integers the reference computes (ref-values)
 
     def validate(self, test: str) -> bool:
         if self.validator is None:
