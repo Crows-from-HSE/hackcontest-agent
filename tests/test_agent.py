@@ -410,10 +410,10 @@ def test_strategy_presets():
 
     assert resolve_strategies("free") == [
         "samples",
+        "max",
         "stress",
         "slow-probe",
         "mutate",
-        "max",
         "stress-more",
     ]
     assert resolve_strategies("a, b") == ["a", "b"]
