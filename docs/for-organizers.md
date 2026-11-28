@@ -83,7 +83,7 @@ hacker pack answers --out submit.zip
 
 | Ступень | Стратегии | Время на пару | Запросов к модели на пару |
 |---|---|---|---|
-| 1 | samples, max, stress, slow-probe, mutate, stress-more | 300 с | 0 (модель нужна только для разбора задачи) |
+| 1 | samples, max, stress, slow-probe, mutate, ref-values, stress-more | 300 с | 0 (модель нужна только для разбора задачи) |
 | 2 | tl, targeted, stress-more (новый генератор) | 600 с | до 8 |
 | 3 | diff-gen, direct, tl, stress-more (ещё один генератор) | 900 с | до 10 |
 

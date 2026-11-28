@@ -30,6 +30,7 @@
   лестница (ladder.py): каждая ступень — только пары без подтверждённого теста
   ┌─ ступень 1, 300 с на пару, 0 вызовов LLM на пару ────────────────────────────────────────────┐
   │ samples → max (4 входа) → stress (tiny/small/edge × 60 seed) → slow-probe → mutate            │
+  │ → ref-values (числа, которые вычисляет эталон на Python, ≤ 20% бюджета)                      │
   │ → stress-more (до конца бюджета, с эталоном — и max)                                         │
   ├─ ступень 2, 600 с, до 8 вызовов: новый генератор, tl → targeted → stress-more ────────────────┤
   ├─ ступень 3, 900 с, до 10 вызовов: ещё один генератор, diff-gen → direct → tl → stress-more ───┤
@@ -148,7 +149,7 @@ flowchart TD
 ```
 
 - Ступень 1, без модели: samples → max (4 входа) → stress (tiny/small/edge × 60 seed) →
-  slow-probe → mutate → stress-more до конца бюджета.
+  slow-probe → mutate → ref-values → stress-more до конца бюджета.
 - Ступень 2: tl (худший вход по времени) → targeted (атаки по подозрительным местам кода) →
   stress-more.
 - Ступень 3: diff-gen (генератор «в районе разницы» с эталоном) → direct (гипотеза → тест →
