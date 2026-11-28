@@ -40,8 +40,20 @@ CC = os.environ.get("HACKER_CC", "gcc")
 # Retried when the default standard fails: wrong solutions may use C++20 or GNU extensions.
 CXX_FALLBACK_STD = os.environ.get("HACKER_CXX_FALLBACK_STD", "-std=gnu++20")
 # The judge's GCC pulls these in transitively; a local compiler may not (int32_t, INT_MAX,
-# memset "not declared"). Added on the fallback attempt only.
-CXX_FALLBACK_INCLUDES = ("-include", "cstdint", "-include", "climits", "-include", "cstring")
+# memset "not declared"). Added on the fallback attempt only. Narrowing in {...} is an error
+# in clang and only a warning in GCC for non-constants (28.11, wrong_10-1: long double →
+# long long, "does not compile locally", hacked on the judge); each compiler ignores the
+# other's -Wno- spelling.
+CXX_FALLBACK_INCLUDES = (
+    "-include",
+    "cstdint",
+    "-include",
+    "climits",
+    "-include",
+    "cstring",
+    "-Wno-narrowing",
+    "-Wno-c++11-narrowing",
+)
 JAVAC = os.environ.get("HACKER_JAVAC", "javac")
 JAVA = os.environ.get("HACKER_JAVA", "java")
 # Codeforces runs Java with a 64 MB stack: deep recursion must not crash only locally.
