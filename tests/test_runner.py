@@ -254,7 +254,8 @@ def test_cpp_fallback_adds_common_includes(tmp_path, monkeypatch):
     monkeypatch.setattr(runner.Solution, "_compile", fake_compile)
     assert runner.Solution(src).build()
     assert "-include" not in seen[0]
-    assert seen[1][-7:] == [runner.CXX_FALLBACK_STD, *runner.CXX_FALLBACK_INCLUDES]
+    n = len(runner.CXX_FALLBACK_INCLUDES) + 1
+    assert seen[1][-n:] == [runner.CXX_FALLBACK_STD, *runner.CXX_FALLBACK_INCLUDES]
 
 
 def test_python_solutions_read_numbers_longer_than_4300_digits(tmp_path):
@@ -276,3 +277,19 @@ def test_speed_changing_python_variables_do_not_reach_solutions():
     env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONDEVMODE": "1"}
     out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
     assert out.stdout.strip() == "[]", out.stderr
+
+
+def test_narrowing_in_braces_compiles_as_on_the_judge(tmp_path):
+    """28.11, wrong_10-1: clang rejects long double → long long in {...}, GCC only warns."""
+    from hacker.runner import Solution
+
+    src = tmp_path / "w.cpp"
+    src.write_text(
+        "#include <iostream>\nstruct P { long long x, y; };\n"
+        "P f(long double a) { return {a / 2, a / 3}; }\n"
+        "int main() { long double a; std::cin >> a; P p = f(a); std::cout << p.x + p.y; }\n",
+        encoding="utf-8",
+    )
+    sol = Solution(src)
+    assert sol.build(), sol.compile_error
+    assert sol.run("6\n", 5).stdout.strip() == "5"
