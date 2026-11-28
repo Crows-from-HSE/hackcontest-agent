@@ -378,6 +378,9 @@ class Analyzer:
         cons = spec.get("constraints") or []
         if isinstance(cons, str):
             cons = [cons]
+        limit = ctx.task.meta.get("input_limit_bytes")
+        if limit:
+            cons = [*cons, f"the whole input file is at most {int(limit)} bytes (judge limit)"]
         ctx.spec_text = (
             f"Input format: {spec.get('input_format', 'see statement')}\n"
             + "Constraints:\n"

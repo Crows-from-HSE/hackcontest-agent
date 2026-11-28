@@ -126,6 +126,7 @@ def test_contest_downloads_solves_and_submits(tmp_path, judge, capsys):
     main([*command, "--dry-run"])
     meta = json.loads(next(tmp_path.rglob("4/meta.json")).read_text(encoding="utf-8"))
     assert meta["time_limit"] == 4 and meta["time_limit_nominal"] == 2  # TL counts above 4 s
+    assert meta["input_limit_bytes"] == 2048  # reaches the prompts (Analyzer.build_spec)
     assert "/api/v1/problems/4-1" in reads and "/tasks/archive.zip" in reads
     assert next(tmp_path.rglob("4-1.in")).read_bytes() == b"3\n"
     assert not list(tmp_path.rglob("4-2.in"))

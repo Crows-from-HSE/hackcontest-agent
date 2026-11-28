@@ -113,7 +113,10 @@ Use random.seed(int(sys.argv[1])). Profiles (sys.argv[2]):
   e.g. 1 and 10^9, negative extremes if allowed), equal elements, sorted/reversed arrays;
 - "max": maximum sizes and maximum values allowed by the constraints; in about half of the seeds
   use the structure that makes slow solutions slowest (long common prefixes of strings, all
-  values equal, a long chain or path, the worst order of elements).
+  values equal, a long chain or path, the worst order of elements); in other seeds use the MOST
+  items: as many of the shortest valid items as the count and size limits allow (when the input
+  size in bytes is limited, fill it with short lines, e.g. ht.fill_to_size) — reading, parsing
+  and printing each item often costs more than the values themselves.
 Draw each value independently within its OWN range: do not add relations that the Input section
 does not state (a floor number larger than the number of floors, an index above a count, a > b
 where a <= b is only "natural"). Such inputs are valid and often break wrong solutions.
@@ -187,8 +190,10 @@ SOLUTION ({lang}):
 
 Analyse its time complexity and which input structure makes it do the most work (maximum n,
 specific value patterns, sorted/anti-sorted order, star/line graphs, many equal keys, anti-hash
-values). Write a Python 3 program that PRINTS that input; it must use the maximum sizes allowed
-and satisfy all constraints. Briefly explain, then one ```python block."""
+values). When the input size in bytes is limited, compare two shapes: the longest items and the
+MOST items (the shortest valid lines repeated up to the limit) — per-item overhead often
+dominates, especially in Python. Write a Python 3 program that PRINTS that input; it must use the
+maximum sizes allowed and satisfy all constraints. Briefly explain, then one ```python block."""
 
 NAIVE = """Find a test on which this solution is wrong.
 

@@ -189,9 +189,16 @@ def download_tasks(api: ContestAPI, targets: list[Target], root: Path) -> list[T
             raise ContestError(f"Task {group} has inconsistent time limits")
         judge_tl, nominal, threshold = limits.pop()
         # Rewritten every run: a workspace from an older version gets the threshold too.
+        # The byte limit reaches the prompts (Analyzer): the slowest test often has the most
+        # items that fit into it (28.11, wrong_9-3: 524k one-digit lines in 1 MiB).
         _write_json(
             folder / "meta.json",
-            {"time_limit": judge_tl, "time_limit_nominal": nominal, "tl_threshold": threshold},
+            {
+                "time_limit": judge_tl,
+                "time_limit_nominal": nominal,
+                "tl_threshold": threshold,
+                "input_limit_bytes": min(t.input_limit for t in problems),
+            },
         )
         task = Task.load(folder)
         _describe(task)
