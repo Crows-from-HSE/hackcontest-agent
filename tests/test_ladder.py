@@ -84,6 +84,7 @@ def test_eval_ladder_retries_only_what_the_grader_rejected(tmp_path, monkeypatch
 
     summary = ev.evaluate_ladder(Agent, (1, 2), [task], "lad", tmp_path, log=lambda *_: None)
     assert summary["hacked"] == 2 and summary["by_step"] == {1: 1, 2: 1}
+    assert "ladder" in ev.log_row(summary)  # the LOG line is printed after the run
     assert calls[1][1] == ["wrong_2.py"] and "t/wrong_2.py" in calls[1][2]
     rows = json.loads((tmp_path / "lad" / "results.json").read_text())["rows"]
     assert {r["wrong"]: r["step"] for r in rows} == {"wrong_1.py": 1, "wrong_2.py": 2}
