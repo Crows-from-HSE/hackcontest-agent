@@ -1152,3 +1152,19 @@ def test_feedback_shows_why_the_test_program_failed(tmp_path):
     s = _ref_session(tmp_path, "print(input())\n")
     test, res = _try_program(s, "```python\nprint(r_star)\n```", "tl")
     assert test is None and "NameError" in s.feedback(res, test)
+
+
+def test_input_byte_limit_reaches_the_prompts(tmp_path):
+    """The judge's input limit is a constraint the model sees: the slowest test often has
+    the most items that fit into it (28.11, wrong_9-3)."""
+    from dataclasses import replace
+
+    from hacker.analysis import Analyzer, TaskContext
+
+    spec = json.dumps({"input_format": "n", "constraints": ["1 <= n <= 100"]})
+    task = Task.load(EXAMPLE)
+    for meta, expect in (({"input_limit_bytes": 1048576}, True), ({}, False)):
+        ctx = TaskContext(task=replace(task, meta=meta), workdir=tmp_path)
+        Analyzer(FakeLLM(lambda m: spec)).build_spec(ctx)
+        assert "1 <= n <= 100" in ctx.spec_text
+        assert ("at most 1048576 bytes" in ctx.spec_text) == expect
