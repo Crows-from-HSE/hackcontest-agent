@@ -59,7 +59,10 @@ DEFAULT_ORDER = [
 PRESETS = {
     # No LLM calls per pair: on qwen 7B every graded hack came from these (LOG №8),
     # while targeted/direct/tl spent 102 calls for nothing.
-    "free": ["samples", "stress", "slow-probe", "mutate", "max", "stress-more"],
+    # "max" right after the samples: 4 inputs, and a slow wrong solution can spend the whole
+    # budget on small stress tests first (28.11, wrong_9-3: 0.75 s per run, 106 runs in 300 s,
+    # no max input ever ran).
+    "free": ["samples", "max", "stress", "slow-probe", "mutate", "stress-more"],
     "default": DEFAULT_ORDER,
 }
 

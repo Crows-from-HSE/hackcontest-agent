@@ -111,3 +111,9 @@ def test_later_ladder_steps_ask_for_another_generator(tmp_path):
     ctx = TaskContext(task=Task.load(root), workdir=tmp_path)
     agent.analyzer.build_generator(ctx)
     assert agent.analyzer.generator_variant == 1 and ctx.generator is not None
+
+
+def test_free_step_tries_max_inputs_before_stress():
+    """A slow wrong solution can use the whole budget on small stress tests (28.11, 9-3)."""
+    free = LADDER[0].strategies
+    assert free[0] == "samples" and free.index("max") < free.index("stress")
