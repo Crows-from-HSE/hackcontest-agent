@@ -91,8 +91,12 @@ def run_parallel(args) -> int:
     threads = []
     for i, name in enumerate(modes):
         cmd = [sys.executable, "-m", "hacker.cli", *mode_args(name, args, workdir)]
+        mode_env = dict(env)
+        # The judge's model allows ~2 generations per key at once (measured 29.11): the free
+        # process needs the model only for the task analysis, the LLM process gets the rest.
+        mode_env.setdefault("LLM_MAX_CONCURRENCY", "1" if name == "free" else "2")
         proc = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=mode_env
         )
         procs.append(proc)
         ready = threading.Event()
@@ -104,13 +108,18 @@ def run_parallel(args) -> int:
         if i + 1 < len(modes):
             ready.wait(timeout=180)  # tasks downloaded (or the first process gave up)
     limit = args.time_limit * 60
+    codes = []
     for proc in procs:
         left = limit - (time.monotonic() - started) - 5
         try:
-            proc.wait(timeout=max(1.0, left))
+            codes.append(proc.wait(timeout=max(1.0, left)))
         except subprocess.TimeoutExpired:
             proc.kill()
+            codes.append(0)  # stopped at the limit: what it found is already uploaded
     for t in threads:
         t.join(timeout=5)
+    for name, code in zip(modes, codes, strict=True):
+        if code:
+            print(f"hacker run: the {name} process failed (exit {code}), see {logs}/{name}.log")
     print(f"hacker run: done in {time.monotonic() - started:.0f} s; logs in {logs}", flush=True)
-    return 0
+    return 0 if any(c == 0 for c in codes) else 1

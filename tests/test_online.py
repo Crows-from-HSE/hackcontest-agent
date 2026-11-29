@@ -483,3 +483,23 @@ def test_submit_through_the_organizers_client(tmp_path):
     with pytest.raises(ContestError) as err:
         api.submit("busy.zip", b"x", "key-2")
     assert err.value.status == 429
+
+
+def test_contest_only_takes_single_pairs(tmp_path, judge):
+    """`--only 4-2`: one solution of a task (closed testing: a task, several or one pair)."""
+    reads, _, _ = judge
+    main(
+        [
+            "contest",
+            "--out",
+            str(tmp_path),
+            "--strategies",
+            "samples",
+            "--rounds",
+            "1",
+            "--dry-run",
+            "--only",
+            "4-2",
+        ]
+    )
+    assert "/api/v1/problems/4-2" in reads and "/api/v1/problems/4-1" not in reads

@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import random
 import re
 import threading
 import time
@@ -93,6 +94,12 @@ def is_rate_limit(e: Exception) -> bool:
         getattr(e, "response", None), "status_code", None
     )
     return status == 429 or "429" in str(e) or "rate limit" in str(e).lower()
+
+
+def is_concurrency_limit(e: Exception) -> bool:
+    """A 429 for too many generations at once (not a token quota): the message says so."""
+    text = str(e).lower()
+    return any(w in text for w in ("одновремен", "concurrent", "simultaneous", "parallel"))
 
 
 def retry_after(e: Exception) -> float | None:
@@ -217,7 +224,7 @@ class LLM:
 
         start = time.perf_counter()
         last_error: Exception | None = None
-        errors = rate_limited = 0
+        errors = rate_limited = concurrent = 0
         while True:
             if deadline is not None and deadline - time.perf_counter() < 1.0:
                 self._deadline_passed(tag, last_error)
@@ -243,7 +250,14 @@ class LLM:
             last_error = error
             with self._lock:
                 self.stats.errors += 1
-            if is_rate_limit(error):
+            if is_rate_limit(error) and is_concurrency_limit(error):
+                # A slot frees in seconds (29.11: the judge's model allows ~2 generations per
+                # key at once): retry soon instead of backing off for minutes.
+                concurrent += 1
+                if concurrent > 200:
+                    raise LLMError(f"LLM concurrency limit persists: {error}") from error
+                wait = 1.0 + random.random() * 2.0
+            elif is_rate_limit(error):
                 rate_limited += 1
                 if rate_limited > self.config.rate_limit_retries:
                     raise LLMError(f"LLM rate limit persists: {error}") from error

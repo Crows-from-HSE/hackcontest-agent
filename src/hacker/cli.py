@@ -183,11 +183,13 @@ def _cmd_contest(args: argparse.Namespace) -> None:
             raise ContestError(f"client.py not found: {api.client}")
         catalogue, limits, run = read_catalogue(api, args.out)
         if args.only:
-            groups = set(args.only.split(","))
-            unknown = groups - {target.group for target in catalogue}
+            # Task numbers ("3") or single pairs ("3-1"): a task, several tasks or solutions.
+            wanted = {x.strip() for x in args.only.split(",") if x.strip()}
+            known = {t.group for t in catalogue} | {t.pair for t in catalogue}
+            unknown = wanted - known
             if unknown:
-                raise ContestError(f"Unknown task groups: {', '.join(sorted(unknown))}")
-            catalogue = [target for target in catalogue if target.group in groups]
+                raise ContestError(f"Unknown tasks or pairs: {', '.join(sorted(unknown))}")
+            catalogue = [t for t in catalogue if t.group in wanted or t.pair in wanted]
 
         print(f"Contest workspace: {run}", flush=True)
         tasks = download_tasks(api, catalogue, run / "tasks")
@@ -612,7 +614,7 @@ def main(argv: list[str] | None = None) -> None:
         "  hacker run --client client.py       submit through the organizers' client.py",
     )
     rn.add_argument("--time-limit", type=float, default=30.0, help="minutes (default: 30)")
-    rn.add_argument("--only", help="comma-separated task numbers (default: all)")
+    rn.add_argument("--only", help="task numbers or pairs, e.g. 3 or 3-1,3-2 (default: all)")
     rn.add_argument("--client", help="the organizers' client.py to submit through")
     rn.add_argument("--llm-from-env", action="store_true", help="model from LLM_* in .env")
     rn.add_argument("--task-parallel", type=int, default=0, help="tasks at once (default: auto)")
