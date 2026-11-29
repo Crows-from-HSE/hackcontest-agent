@@ -57,7 +57,9 @@ class ContestAPI:
                 token = Path(token_file).read_text(encoding="utf-8-sig").strip()
             except OSError as exc:
                 raise ContestError(f"Cannot read HACK_TOKEN_FILE: {exc}") from exc
-        return cls(os.environ.get("HACK_SERVER") or DEFAULT_SERVER, token)
+        api = cls(os.environ.get("HACK_SERVER") or DEFAULT_SERVER, token)
+        api.client = os.environ.get("HACK_CLIENT") or None
+        return api
 
     def _request(
         self, path: str, body: bytes | None = None, headers: dict[str, str] | None = None
@@ -119,7 +121,55 @@ class ContestAPI:
                 return None
             raise
 
+    # The organizers' client (`client.py submit FILE --key KEY`, prints JSON). Set by
+    # HACK_CLIENT or `hacker contest --client`: closed testing asks to submit through it.
+    client: str | None = None
+
     def submit(self, filename: str, body: bytes, key: str) -> dict:
+        if self.client:
+            return self._submit_with_client(filename, body, key)
+        return self._submit_http(filename, body, key)
+
+    def _submit_with_client(self, filename: str, body: bytes, key: str) -> dict:
+        import json as _json
+        import subprocess
+        import sys
+        import tempfile
+
+        with tempfile.TemporaryDirectory(prefix="hacker_submit_") as tmp:
+            path = Path(tmp) / filename  # client.py sends the file name as X-Filename
+            path.write_bytes(body)
+            env = {**os.environ, "HACK_TOKEN": self.token, "HACK_SERVER": self.origin}
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    self.client,
+                    "--server",
+                    self.origin,
+                    "submit",
+                    str(path),
+                    "--key",
+                    key,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=90,
+                env=env,
+            )
+        try:
+            result = _json.loads(proc.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError) as exc:
+            raise ContestError(f"client.py: no JSON ({proc.stderr.strip()[-200:]})") from exc
+        error = result.get("error") if isinstance(result, dict) else None
+        if proc.returncode != 0 or error:
+            error = error if isinstance(error, dict) else {}
+            code = str(error.get("code", "")).upper()
+            status = error.get("http_status") or (429 if "RATE" in code else None)
+            retry = float(error.get("retry_after") or result.get("retry_after") or 0)
+            raise ContestError(f"client.py submit: {code or result}", status, retry)
+        return result
+
+    def _submit_http(self, filename: str, body: bytes, key: str) -> dict:
         return self._json(
             "/submissions",
             body,

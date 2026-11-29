@@ -117,3 +117,33 @@ def test_free_step_tries_max_inputs_before_stress():
     """A slow wrong solution can use the whole budget on small stress tests (28.11, 9-3)."""
     free = LADDER[0].strategies
     assert free[0] == "samples" and free.index("max") < free.index("stress")
+
+
+def test_timebox_cuts_rounds_to_the_time_left():
+    """Closed testing (29.11): 30 minutes for all tasks, 6 for one; the run must end in time."""
+    from hacker.timebox import Timebox, waves
+
+    box = Timebox(6)  # one task, one launch
+    first = box.pair_seconds(1, 300.0, waves=1)
+    assert 20.0 <= first < 300.0  # under a third of 6 minutes, not the full 300 s step
+    assert box.pair_seconds(1, 300.0, waves=3) < first
+    assert waves(5, 2) == 3 and waves(5, 5) == 1 and waves(0, 3) == 1
+    big = Timebox(30)
+    assert big.pair_seconds(1, 300.0, waves=1) == 300.0  # enough time: the full step
+    gone = Timebox(0.5)  # 30 s with a 45 s margin: no time for another round
+    assert not gone.can_start_round() and gone.pair_seconds(2, 600.0) == 20.0
+
+
+def test_llm_hard_deadline_bounds_every_call():
+    import time
+
+    import pytest
+
+    from hacker.llm import FakeLLM, LLMError
+
+    llm = FakeLLM(lambda m: "ok")
+    llm.hard_deadline = time.perf_counter() - 1  # already past
+    with pytest.raises(LLMError):
+        llm.chat("hi")
+    llm.hard_deadline = None
+    assert llm.chat("hi") == "ok"

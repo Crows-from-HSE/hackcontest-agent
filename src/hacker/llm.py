@@ -121,6 +121,8 @@ class LLM:
 
     config: LLMConfig = field(default_factory=LLMConfig)
     stats: LLMStats = field(default_factory=LLMStats)
+    # A perf_counter() value no call may pass, whatever its own deadline (`--time-limit`).
+    hard_deadline: float | None = None
 
     def __post_init__(self) -> None:
         self._lock = threading.Lock()
@@ -186,6 +188,8 @@ class LLM:
         congested endpoint must not stall a pair far beyond its budget. Cached answers are
         returned regardless of the deadline.
         """
+        if self.hard_deadline is not None:
+            deadline = self.hard_deadline if deadline is None else min(deadline, self.hard_deadline)
         messages: list[Message] = []
         if system:
             messages.append({"role": "system", "content": system})

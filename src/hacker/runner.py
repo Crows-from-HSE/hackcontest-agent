@@ -35,6 +35,7 @@ except ImportError:
     pass
 
 CXX = os.environ.get("HACKER_CXX", "g++")
+# As the judge (organizers, 29.11): g++ -std=c++17 -O2 -pipe -fmax-errors=3.
 CXXFLAGS = os.environ.get("HACKER_CXXFLAGS", "-O2 -std=c++17").split()
 CC = os.environ.get("HACKER_CC", "gcc")
 # Retried when the default standard fails: wrong solutions may use C++20 or GNU extensions.
@@ -207,15 +208,17 @@ def detect_lang(path: Path) -> str:
 # GNU internals that wrong solutions call and libc++ lacks (29.11, finals wrong_5-5:
 # `__bit_width`, "does not compile locally"). Force-included on the fallback attempt only.
 GNU_COMPAT_HEADER = """#pragma once
-#if defined(__cplusplus) && __cplusplus >= 202002L
-#include <version>
+#if defined(__cplusplus)
+#include <cstddef>
 #if defined(_LIBCPP_VERSION)
-#include <bit>
 #include <type_traits>
 namespace std {
 template <class _Tp>
 constexpr int __bit_width(_Tp __x) noexcept {
-  return static_cast<int>(std::bit_width(static_cast<std::make_unsigned_t<_Tp>>(__x)));
+  typename std::make_unsigned<_Tp>::type __v = __x;
+  int __n = 0;
+  while (__v) { ++__n; __v >>= 1; }
+  return __n;
 }
 }  // namespace std
 #endif
@@ -486,11 +489,11 @@ class Solution:
             self._cmd = [PYTHON, str(self.source)]
             return True
         if self.lang == "cpp":
-            flags = [CXX, *CXXFLAGS]
+            # The GNU compat header in every attempt: it is a no-op outside libc++.
+            flags = [CXX, *CXXFLAGS, "-include", str(_compat_header())]
             if _needs_shim():
                 flags += ["-I", str(_shim_dir())]
-            extra = (*CXX_FALLBACK_INCLUDES, "-include", str(_compat_header()))
-            return self._compile_with_fallback(flags, CXX_FALLBACK_STD, extra=extra)
+            return self._compile_with_fallback(flags, CXX_FALLBACK_STD, extra=CXX_FALLBACK_INCLUDES)
         if self.lang == "c":
             return self._compile_with_fallback([CC, "-O2", "-std=c11"], "-std=gnu11", ("-lm",))
         if self.lang == "java":

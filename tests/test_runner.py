@@ -253,10 +253,10 @@ def test_cpp_fallback_adds_common_includes(tmp_path, monkeypatch):
 
     monkeypatch.setattr(runner.Solution, "_compile", fake_compile)
     assert runner.Solution(src).build()
-    assert "-include" not in seen[0]
+    assert "cstdint" not in seen[0]
+    assert any(f.endswith("hacker_gnu_compat.h") for f in seen[0])
     n = len(runner.CXX_FALLBACK_INCLUDES) + 1
-    assert seen[1][-n - 2 : -2] == [runner.CXX_FALLBACK_STD, *runner.CXX_FALLBACK_INCLUDES]
-    assert seen[1][-2] == "-include" and seen[1][-1].endswith("hacker_gnu_compat.h")
+    assert seen[1][-n:] == [runner.CXX_FALLBACK_STD, *runner.CXX_FALLBACK_INCLUDES]
 
 
 def test_python_solutions_read_numbers_longer_than_4300_digits(tmp_path):

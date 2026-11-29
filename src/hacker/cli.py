@@ -139,15 +139,48 @@ def contest_llm_config(cfg, origin: str, token: str, from_env: bool):
     )
 
 
+def _start_timebox(args: argparse.Namespace):
+    """`--time-limit MIN`: the whole run fits into it (closed testing: 30 min for all tasks,
+    6 for one). A watchdog stops the solutions and exits 10 s before the hard limit; found
+    tests are uploaded as soon as each pair is done, so they are already in."""
+    if not getattr(args, "time_limit", 0):
+        return None
+    from hacker.runner import kill_all_children
+    from hacker.timebox import Timebox
+
+    timebox = Timebox(args.time_limit)
+
+    def bail() -> None:
+        print("time limit reached: stopping (found tests are already uploaded)", flush=True)
+        kill_all_children()
+        os._exit(0)
+
+    timebox.watchdog(bail)
+    return timebox
+
+
+def _auto_parallel(requested: int, tasks: int) -> int:
+    """Tasks at once under a time limit: all of them if the CPU allows (each task runs its 5
+    pairs in parallel already); an explicit --task-parallel above 1 wins."""
+    if requested > 1:
+        return requested
+    return max(1, min(tasks, (os.cpu_count() or 2) // 2))
+
+
 def _cmd_contest(args: argparse.Namespace) -> None:
 
     from hacker.contest_api import ContestAPI, ContestError
     from hacker.llm import LLM, LLMConfig
     from hacker.online import download_tasks, read_catalogue, run_rounds
 
+    timebox = _start_timebox(args)
     try:
         cfg = LLMConfig.from_env()
         api = ContestAPI.from_env()
+        if args.client:
+            api.client = str(Path(args.client).resolve())
+        if api.client and not Path(api.client).is_file():
+            raise ContestError(f"client.py not found: {api.client}")
         catalogue, limits, run = read_catalogue(api, args.out)
         if args.only:
             groups = set(args.only.split(","))
@@ -159,30 +192,39 @@ def _cmd_contest(args: argparse.Namespace) -> None:
         print(f"Contest workspace: {run}", flush=True)
         tasks = download_tasks(api, catalogue, run / "tasks")
         llm = LLM(contest_llm_config(cfg, api.origin, api.token, args.llm_from_env))
+        if timebox is not None:
+            llm.hard_deadline = timebox.end
+            args.task_parallel = _auto_parallel(args.task_parallel, len(tasks))
         args.workdir = args.workdir or run / "work"
 
         from hacker.ladder import LADDER, new_generator_for_step, step_args, step_for_round
 
         ladder = args.strategies is None  # no --strategies: the agent escalates by itself
 
-        def agent_for_round(rnd: int):
+        def agent_for_round(rnd: int, waves: int = 1):
             if ladder:
                 step = step_for_round(rnd)
-                print(
-                    f"ladder step {min(rnd, len(LADDER))}: {','.join(step.strategies)}, "
-                    f"{step.seconds:g} s and {step.llm_calls} LLM calls per pair",
-                    flush=True,
-                )
-                agent = _agent(step_args(args, step), llm=llm)
+                step_ns = step_args(args, step)
+            elif rnd == 1:
+                step_ns = argparse.Namespace(**vars(args))
+            else:
+                # Pairs left after a round: the full system with more time, rejected tests
+                # excluded.
+                step_ns = argparse.Namespace(**vars(args))
+                step_ns.strategies = args.next_strategies
+                step_ns.time_budget = args.next_time_budget or 2 * args.time_budget
+            if timebox is not None:
+                step_ns.time_budget = timebox.pair_seconds(rnd, step_ns.time_budget, waves)
+            print(
+                f"round {rnd}: {step_ns.strategies or 'default'}, {step_ns.time_budget:.0f} s and "
+                f"{step_ns.llm_budget} LLM calls per pair"
+                + (f", {timebox.left():.0f} s left" if timebox is not None else ""),
+                flush=True,
+            )
+            agent = _agent(step_ns, llm=llm)
+            if ladder:
                 new_generator_for_step(agent, rnd)
-                return agent
-            if rnd == 1:
-                return _agent(args, llm=llm)
-            # Pairs left after a round: the full system with more time, rejected tests excluded.
-            later = argparse.Namespace(**vars(args))
-            later.strategies = args.next_strategies
-            later.time_budget = args.next_time_budget or 2 * args.time_budget
-            return _agent(later, llm=llm)
+            return agent
 
         run_rounds(
             api,
@@ -197,10 +239,18 @@ def _cmd_contest(args: argparse.Namespace) -> None:
             deadline=args.deadline * 60 if args.deadline else None,
             dry_run=args.dry_run,
             verified_only=args.verified_only,
+            timebox=timebox,
+            fresh=args.fresh and args.dry_run,
         )
         print(json.dumps(llm.stats.as_dict()))
     except (ContestError, OSError, ValueError, KeyError, TypeError) as exc:
         raise SystemExit(f"hacker contest: {exc}") from exc
+
+
+def _cmd_run(args: argparse.Namespace) -> None:
+    from hacker.launch import run_parallel
+
+    raise SystemExit(run_parallel(args))
 
 
 def _cmd_watch(args: argparse.Namespace) -> None:
@@ -392,6 +442,7 @@ gives a wrong answer, crashes or exceeds the time limit. Tests are found by the 
 (stress, mutations, LLM strategies), never written by hand.
 
 Most used:
+  hacker run                          closed testing: all tasks, 2 modes in parallel, 30 min
   hacker contest                      the official judge: download tasks, find tests, submit
   hacker solve TASKS --use-reference  a folder of tasks: tests into answers/<task>/*.txt
   hacker pack answers --out submit.zip
@@ -490,6 +541,23 @@ def main(argv: list[str] | None = None) -> None:
         "--out", type=Path, default=Path("data/contest"), help="workspace (default: data/contest)"
     )
     contest.add_argument(
+        "--fresh",
+        action="store_true",
+        help="with --dry-run: attack every pair as if none were hacked (a rehearsal)",
+    )
+    contest.add_argument(
+        "--client",
+        help="submit through the organizers' client.py (path; or set HACK_CLIENT); reading "
+        "tasks and verdicts goes to the same API directly",
+    )
+    contest.add_argument(
+        "--time-limit",
+        type=float,
+        default=0,
+        help="minutes for the whole run (closed testing: 30 for all tasks, 6 for one); the "
+        "ladder is cut to fit and the run stops before the limit",
+    )
+    contest.add_argument(
         "--llm-from-env",
         action="store_true",
         help="the model from LLM_BASE_URL / LLM_API_KEY / LLM_MODEL in .env (e.g. zveno.ai) "
@@ -522,6 +590,35 @@ def main(argv: list[str] | None = None) -> None:
     _agent_args(contest, online=True)
     # 400 candidates stopped stress-more after ~60 s of a 900 s pair (27.11, wrong_3-2).
     contest.set_defaults(func=_cmd_contest, use_reference=True, judge_runs=50000)
+
+    rn = _sub(
+        sub,
+        "run",
+        "closed testing: all tasks, two modes in parallel, within the time limit",
+        "One command for the whole launch: two `hacker contest` processes (free strategies and\n"
+        "LLM strategies) attack all tasks of the judge at once, submit each test as soon as it\n"
+        "is found and stop before the time limit. Needs HACK_TOKEN (the judge key; the model\n"
+        "is the judge's one unless --llm-from-env).",
+        "examples:\n"
+        "  hacker run                          all tasks, 30 minutes\n"
+        "  hacker run --only 3 --time-limit 6  one task, 6 minutes\n"
+        "  hacker run --client client.py       submit through the organizers' client.py",
+    )
+    rn.add_argument("--time-limit", type=float, default=30.0, help="minutes (default: 30)")
+    rn.add_argument("--only", help="comma-separated task numbers (default: all)")
+    rn.add_argument("--client", help="the organizers' client.py to submit through")
+    rn.add_argument("--llm-from-env", action="store_true", help="model from LLM_* in .env")
+    rn.add_argument("--task-parallel", type=int, default=0, help="tasks at once (default: auto)")
+    rn.add_argument("--no-llm-mode", action="store_true", help="only the free-strategy process")
+    rn.add_argument(
+        "--rehearsal",
+        action="store_true",
+        help="dry run on every pair, nothing uploaded (one round: no verdicts without uploads)",
+    )
+    rn.add_argument(
+        "--out", type=Path, default=Path("data/contest"), help="workspace (default: data/contest)"
+    )
+    rn.set_defaults(func=_cmd_run)
 
     w = _sub(sub, "watch", "judge table, our uploads and agent events, refreshed")
     w.add_argument("--mine", default="", help="our task numbers to mark, e.g. 2,3,6,7")
@@ -594,7 +691,7 @@ def main(argv: list[str] | None = None) -> None:
     from hacker.runner import install_signal_handlers
 
     install_signal_handlers()
-    if args.cmd in ("eval", "solve", "contest"):
+    if args.cmd in ("eval", "solve", "contest", "run"):
         from hacker.awake import keep_awake
 
         print(f"keep-awake: {keep_awake()}", flush=True)
