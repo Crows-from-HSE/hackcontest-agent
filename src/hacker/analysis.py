@@ -212,6 +212,9 @@ class TaskContext:
     # (input, wrong solution) where the contest judge did NOT credit a WA claim: the wrong
     # solution's output there is correct, so a checker must accept it (contest rounds).
     judge_accepted: list[tuple[str, Path]] = field(default_factory=list)
+    # Inputs the contest judge called INVALID_TEST: the validator must reject them (29.11,
+    # finals task 4: "blocks do not intersect" was in the spec, the validator skipped it).
+    must_reject: list[str] = field(default_factory=list)
     gen_rejected: tuple[str, str] | None = None  # (generated input, validator's complaint)
     checker: Checker = tokens_equal
     answer_unique: bool = True
@@ -292,6 +295,7 @@ class Analyzer:
     ):
         # task name → (input, wrong solution) the contest judge accepted (TaskContext)
         self.judge_accepted: dict[str, list[tuple[str, Path]]] = {}
+        self.judge_invalid: dict[str, list[str]] = {}
         # Ladder step: a later step asks for a NEW generator (another cache key), so stress
         # sees other random inputs (28.11: one generator missed 6-1, 6-5 and 8-5 in all steps).
         self.generator_variant = 0
@@ -462,6 +466,15 @@ class Analyzer:
         for bad in bad_inputs:
             if sol.run(bad, 10.0).ok:
                 return False, f"it accepts an invalid input:\n{bad!r}"
+        for bad in ctx.must_reject:
+            if sol.run(bad, 10.0).ok:
+                # Soft: a validator that misses one guarantee still beats none at all.
+                return False, (
+                    f"the official judge rejected this input as INVALID, your validator accepts "
+                    f"it:\n{bad[:1500]}\nFind the constraint or guarantee of the Input section it "
+                    "breaks (e.g. objects must not intersect, values distinct, a graph is a tree) "
+                    "and check it."
+                )
         return False, None
 
     def build_checker(self, ctx: TaskContext, attempts: int = 4) -> None:
@@ -742,6 +755,7 @@ class Analyzer:
         workdir.mkdir(parents=True, exist_ok=True)
         ctx = TaskContext(task=task, workdir=workdir)
         ctx.judge_accepted = list(self.judge_accepted.get(task.name, []))
+        ctx.must_reject = list(self.judge_invalid.get(task.name, []))
         ctx.samples = parse_samples(task.statement)
         progress(f"[{task.name}] samples: {len(ctx.samples)}")
 

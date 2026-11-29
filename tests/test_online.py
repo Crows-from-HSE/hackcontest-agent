@@ -438,3 +438,21 @@ def test_contest_model_comes_from_the_judge_or_from_env():
     assert mine.base_url == "https://api.zveno.ai/v1" and mine.api_key == "sk-x"
     assert mine.model == "qwen/qwen3-coder-next" and mine.max_tokens == 8192
     assert mine.rate_limit_retries >= 20
+
+
+def test_invalid_test_verdicts_are_told_apart():
+    """29.11, finals: INVALID_TEST teaches the validator, not the checker."""
+    from hacker.online import hacked_pairs, invalid_pairs
+
+    progress = {
+        "results": {
+            "4-1": ["INVALID_TEST"],
+            "4-2": ["INVALID_TEST", "INVALID_TEST"],
+            "2-1": ["NOT_HACKED"],
+            "2-2": ["INVALID_TEST", "NOT_HACKED"],
+            "1-1": "HACKED",
+            "5-1": [],
+        }
+    }
+    assert invalid_pairs(progress) == {"4-1", "4-2"}
+    assert hacked_pairs(progress) == {"1-1"}

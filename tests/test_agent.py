@@ -1320,3 +1320,24 @@ def test_float_output_with_a_non_unique_part_gets_a_checker(tmp_path):
         ctx = TaskContext(task=task, workdir=tmp_path, samples=[("4\n", out)])
         Analyzer(FakeLLM(lambda m: spec)).build_spec(ctx)
         assert ctx.answer_unique is unique  # False → build_checker writes a checker
+
+
+def test_validator_must_reject_inputs_the_judge_called_invalid(tmp_path):
+    from hacker.analysis import Analyzer, TaskContext
+    from hacker.runner import Solution
+
+    lenient = Solution.from_code("import sys\nsys.stdin.read()\n", ".py", name="v.py")
+    ctx = TaskContext(task=Task.load(EXAMPLE), workdir=tmp_path, samples=[("2 3\n", "5\n")])
+    ctx.must_reject = ["1 1\n"]
+    hard, problem = Analyzer(FakeLLM([]))._validator_problem(lenient, ctx)
+    assert not hard and problem is not None  # garbage first: the lenient one fails anyway
+    strict = Solution.from_code(
+        "import sys\na, b = map(int, sys.stdin.read().split())\n"
+        "sys.exit(0 if a != b and abs(a) < 10**18 and abs(b) < 10**18 else 1)\n",
+        ".py",
+        name="s.py",
+    )
+    assert Analyzer(FakeLLM([]))._validator_problem(strict, ctx) == (False, None)
+    ctx.must_reject = ["4 7\n"]
+    hard, problem = Analyzer(FakeLLM([]))._validator_problem(strict, ctx)
+    assert not hard and "INVALID" in problem
