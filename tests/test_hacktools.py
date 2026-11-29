@@ -96,3 +96,12 @@ def test_multitest_and_bits_and_geometry():
         assert all(a1[d] < b1[d] for d in range(3))
         for a2, b2 in boxes[i + 1 :]:
             assert any(b1[d] <= a2[d] or b2[d] <= a1[d] for d in range(3))
+
+
+def test_long_range_and_repetitive_arrays():
+    import hacktools as ht
+
+    a = ht.spaced(20000, [5, 7], 8000, fill=0, start=1)
+    assert a[1] == 5 and a[8001] == 7 and sum(1 for x in a if x) == 2
+    assert ht.periodic(7, [1, 2, 3]) == [1, 2, 3, 1, 2, 3, 1]
+    assert ht.equal_runs(6, [9, 4], 2) == [9, 9, 4, 4, 9, 9]

@@ -1341,3 +1341,11 @@ def test_validator_must_reject_inputs_the_judge_called_invalid(tmp_path):
     ctx.must_reject = ["4 7\n"]
     hard, problem = Analyzer(FakeLLM([]))._validator_problem(strict, ctx)
     assert not hard and "INVALID" in problem
+
+
+def test_capped_search_is_flagged():
+    """29.11, finals: a window `i + 7500` (wrong_5-4) and the last 3 per key (wrong_5-5)."""
+    names = lambda code: [a.name for a in detect(code, "cpp")]  # noqa: E731
+    assert "capped_search" in names("for(int j=i+1;j<=min(n,i+7500);j++) s^=a[j];")
+    assert "capped_search" in names("long long s[1000005][3];")
+    assert "capped_search" not in names("for(int j=0;j<n;j++) s+=a[j];")

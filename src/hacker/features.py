@@ -173,6 +173,29 @@ def detect(code: str, lang: str, statement: str = "") -> list[Attack]:
             )
         )
     # The most specific signal first: with a small LLM budget it must not wait behind
+    # A heuristic cap: a window `i + 7500`, a loop stopped after K steps, or only the last K
+    # candidates kept per key (29.11, finals wrong_5-4: j <= min(n, i + 7500); wrong_5-5:
+    # s[value][0..2] — the last 3 occurrences of each prefix value).
+    caps = re.findall(r"[+<]\s*=?\s*(\d{3,6})\b", src)
+    caps = [int(c) for c in caps if 100 <= int(c) <= 300_000 and int(c) not in (1000, 100000)]
+    small_slots = re.search(r"\[\s*\d{4,}\s*\]\s*\[\s*([2-5])\s*\]", src)
+    if caps or small_slots:
+        what = []
+        if caps:
+            what.append(f"a window/step limit K = {max(caps)} (e.g. `i + K`, `cnt < K`)")
+        if small_slots:
+            what.append(f"only the last/first {small_slots.group(1)} candidates kept per key")
+        attacks.append(
+            Attack(
+                "capped_search",
+                "The code cuts its search short: "
+                + "; ".join(what)
+                + ". Build an input where the ONLY optimal answer needs more than that: the "
+                "important elements farther apart than K (ht.spaced), or more equal keys / "
+                "repeated prefix values than it keeps (ht.periodic, ht.equal_runs), at the "
+                "maximum size.",
+            )
+        )
     # generic attacks (27.11, wrong_3-4: 3 calls went to overflow/anti_hash/recursion).
     attacks.sort(key=lambda a: a.name != "hash_collision")
     return attacks
