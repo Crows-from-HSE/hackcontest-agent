@@ -191,7 +191,14 @@ def _cmd_contest(args: argparse.Namespace) -> None:
 
         print(f"Contest workspace: {run}", flush=True)
         tasks = download_tasks(api, catalogue, run / "tasks")
-        llm = LLM(contest_llm_config(cfg, api.origin, api.token, args.llm_from_env))
+        llm_cfg = contest_llm_config(cfg, api.origin, api.token, args.llm_from_env)
+        if timebox is not None:
+            # One answer must not eat a 6-minute task (29.11 rehearsal: a validator answer took
+            # 248 s, a diff-gen one 531 s); a cut call is an ordinary LLM failure for the agent.
+            from dataclasses import replace as _replace
+
+            llm_cfg = _replace(llm_cfg, timeout=min(llm_cfg.timeout, 120.0))
+        llm = LLM(llm_cfg)
         if timebox is not None:
             llm.hard_deadline = timebox.end
             args.task_parallel = _auto_parallel(args.task_parallel, len(tasks))
