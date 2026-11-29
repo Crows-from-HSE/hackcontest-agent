@@ -96,7 +96,7 @@ hacker pack answers --out submit.zip
 |---|---|---|---|
 | 1 | samples, max, stress, slow-probe, mutate, ref-values, stress-more | 300 с | 0 (модель нужна только для разбора задачи) |
 | 2 | tl, targeted, stress-more (новый генератор) | 600 с | до 8 |
-| 3 | diff-gen, direct, tl, stress-more (ещё один генератор) | 900 с | до 10 |
+| 3 | tl-search, diff-gen, direct, tl, stress-more (ещё один генератор) | 900 с | до 10 |
 
 Ориентиры по времени:
 - задача из 5 пар обычно заканчивается на ступени 1: около 6–10 минут;
