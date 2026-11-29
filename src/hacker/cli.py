@@ -194,6 +194,12 @@ def _cmd_contest(args: argparse.Namespace) -> None:
         print(f"Contest workspace: {run}", flush=True)
         tasks = download_tasks(api, catalogue, run / "tasks")
         llm_cfg = contest_llm_config(cfg, api.origin, api.token, args.llm_from_env)
+        if llm_cfg.cache_dir is None:
+            # A restart must not wait for the model again on the same task analysis
+            # (29.11 finals: up to 8 min per restart of task 5 without LLM_CACHE).
+            from dataclasses import replace as _replace
+
+            llm_cfg = _replace(llm_cfg, cache_dir=run / "llm-cache")
         if timebox is not None:
             # One answer must not eat a 6-minute task (29.11 rehearsal: a validator answer took
             # 248 s, a diff-gen one 531 s); a cut call is an ordinary LLM failure for the agent.
