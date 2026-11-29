@@ -417,3 +417,24 @@ def test_a_found_test_is_uploaded_at_once_not_after_the_task(tmp_path):
         log=lambda *_: None,
     )
     assert uploads == [["5-1.in"], ["5-2.in"]]  # 5-1 is not sent twice
+
+
+def test_contest_model_comes_from_the_judge_or_from_env():
+    """29.11: the finals model may be reachable through zveno.ai, not the judge."""
+    from hacker.cli import contest_llm_config
+    from hacker.llm import LLMConfig
+
+    env = LLMConfig(
+        base_url="https://api.zveno.ai/v1",
+        api_key="sk-x",
+        model="qwen/qwen3-coder-next",
+        max_tokens=4096,
+        extra_body={"a": 1},
+    )
+    judge = contest_llm_config(env, "https://judge.example", "hc_team", from_env=False)
+    assert judge.base_url == "https://judge.example/v1" and judge.api_key == "hc_team"
+    assert judge.extra_body is None and judge.max_tokens == 8192
+    mine = contest_llm_config(env, "https://judge.example", "hc_team", from_env=True)
+    assert mine.base_url == "https://api.zveno.ai/v1" and mine.api_key == "sk-x"
+    assert mine.model == "qwen/qwen3-coder-next" and mine.max_tokens == 8192
+    assert mine.rate_limit_retries >= 20

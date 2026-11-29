@@ -34,7 +34,7 @@ hacker check tasks/example/test.txt --reference tasks/example/ref.py \
 | `HACK_TOKEN` (или `HACK_TOKEN_FILE`) | `hacker contest`: ключ команды для судьи. Через этот же ключ агент обращается к модели контеста |
 | `HACK_SERVER` | адрес судьи, если он отличается от `https://hack-contest.hse-hack-club.ru` |
 | `HACK_MODEL` | модель контеста, если она отличается от `Qwen/Qwen3-Coder-Next` |
-| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | `hacker solve`: любая модель с OpenAI-совместимым API |
+| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | `hacker solve`: любая модель с OpenAI-совместимым API; `hacker contest --llm-from-env` — та же модель вместо модели на сервере судьи (например, zveno.ai: `https://api.zveno.ai/v1`, `qwen/qwen3-coder-next`) |
 
 ## 3. Запуск
 
