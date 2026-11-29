@@ -2,63 +2,81 @@
 
 Команда **Crows from HSE** на [Хак-контесте ФКН × Авито](https://cs.hse.ru/olymp/hackcontest/) (27–29 ноября 2026).
 
-## Закрытое тестирование: как запустить
+## Инструкция для жюри (закрытое тестирование)
 
 Агент сам берёт задачи с сервера контеста, ищет контр-тесты и отправляет каждый тест через
 `client.py` сразу, как только тест найден. Тесты строит только агент, вручную их никто не пишет.
+Модель — модель организаторов через ключ команды; других ключей и файла `.env` не нужно.
 
-**1. Окружение.** Нужны Python 3.11+ и `g++` (агент компилирует как судья: `-std=c++17 -O2`, при неудаче — C++20); для задач на Java — `javac` и `java`. На Ubuntu:
+### 1. Установка (Ubuntu, x86)
 
 ```bash
 sudo apt-get install -y python3-venv python3-pip g++
-```
-
-```bash
+git clone https://github.com/Crows-from-HSE/hackcontest-agent.git && cd hackcontest-agent
 python3 -m venv .venv && source .venv/bin/activate
 python -m pip install -e .
 ```
 
-**2. Ключ.** Это ключ команды, через который идут и судья, и модель организаторов. Других
-ключей не нужно.
+Нужны Python 3.11+ и `g++`. Решения на C++ агент компилирует так же, как судья
+(`-std=c++17 -O2`; если не собирается — C++20), Python запускает с `PYTHONINTMAXSTRDIGITS=0`.
+Для задач на Java дополнительно нужны `javac` и `java`.
+
+Проверка без сети и без модели — ожидаемый вывод `COUNTER-TEST WA`:
 
 ```bash
-export HACK_TOKEN=<ключ команды>      # или HACK_TOKEN_FILE=<файл с ключом>
-# export HACK_SERVER=https://...      # если адрес сервера другой
+hacker check tasks/example/test.txt --reference tasks/example/ref.py \
+  --wrong tasks/example/wrong_overflow.cpp --validator tasks/example/validator.py
 ```
 
-**3. Запуск.**
+### 2. Ключ команды
 
 ```bash
-hacker run --client client.py                       # все задачи, не дольше 30 минут
-hacker run --client client.py --only 3 --time-limit 6     # одна задача, не дольше 6 минут
-hacker run --client client.py --only 1,2,5          # несколько задач
-hacker run --client client.py --only 3-1,3-4        # отдельные решения (пары)
+export HACK_TOKEN=<ключ команды>      # или HACK_TOKEN_FILE=<путь к файлу с ключом>
+# export HACK_SERVER=https://...      # только если адрес сервера не https://hack-contest.hse-hack-club.ru
 ```
 
-Без установки пакета (нужны только `openai` и `python-dotenv`): `pip install openai python-dotenv && PYTHONPATH=src python -m hacker.cli run --client client.py`.
+### 3. Запуск
 
-Что делает `hacker run`:
+```bash
+hacker run --client client.py                            # все задачи; не дольше 30 минут
+hacker run --client client.py --only 3 --time-limit 6    # одна задача; не дольше 6 минут
+hacker run --client client.py --only 1,2,5               # несколько задач
+hacker run --client client.py --only 3-1,3-4             # отдельные решения (пары)
+```
 
-- скачивает задачи (условие, неверные решения, эталон, лимиты);
-- запускает **параллельно** два процесса над всеми задачами сразу, оба отправляют через `client.py`:
+`client.py` в корне репозитория — копия клиента организаторов. Если у вас своя версия, укажите
+путь к ней: `--client /path/to/client.py`. Без установки пакета:
+`pip install openai python-dotenv && PYTHONPATH=src python3 -m hacker.cli run --client client.py`.
+
+### 4. Что происходит и где результат
+
+- **Время.** Запуск сам укладывается в `--time-limit` (по умолчанию 30 минут) и завершается раньше,
+  если работы не осталось. Раунды ужимаются под оставшееся время, ответ модели ждём не дольше 120 с,
+  за 10 с до лимита сторож останавливает всё.
+- **Параллельно.** Работают два процесса над всеми задачами сразу:
   - бесплатные стратегии: примеры, максимальные тесты, стресс, мутации, значения эталона;
-  - стратегии с моделью: `tl-search`, `diff-gen`, `targeted`, `direct`, `tl`;
-- заканчивает работу **до лимита** `--time-limit`. Раунды ужимаются под оставшееся время,
-  запросы к модели не выходят за срок, а за 10 с до лимита сторож останавливает всё;
-- найденный тест отправляется сразу, поэтому всё найденное к моменту остановки уже на сервере.
+  - стратегии с моделью: `tl-search`, `diff-gen`, `targeted`, `direct`, `tl`.
+- **Отправка.** Каждый тест уходит через `client.py`, как только найден, так что всё найденное к любому
+  моменту уже на сервере. Повторных отправок нет: у процессов общий учёт посылок.
+- **Где смотреть:**
+  - прогресс на сервере — `python client.py progress`;
+  - логи — `data/contest/logs/free.log` и `llm.log`;
+  - тесты и отчёты по каждой паре — `data/contest/<id>/answers/<задача>/`.
 
-Логи — в `data/contest/logs/{free,llm}.log`, тесты и отчёты по парам —
-в `data/contest/<id>/answers/<задача>/`.
+Замеры на задачах финала, без отправки (LOG №46): 5 задач — 20 из 25 пар за 15 минут; одна задача с
+лимитом 6 минут — 4 мин 50 с. На 24 новых задачах Codeforces рейтинга до 3400 — 116 из 116 (LOG №49).
 
-**Если что-то не так.**
+### 5. Если что-то не так
 
-- **Мало ядер.** Задачи по умолчанию идут параллельно, их число — половина ядер CPU.
-  Можно задать явно: `--task-parallel 2`.
-- **Только бесплатные стратегии**: `--no-llm-mode`.
-- **Сервер недоступен.** Отключите VPN или прокси.
+- **Мало ядер CPU.** Задачи по умолчанию идут параллельно, их число — половина ядер; можно задать
+  явно: `--task-parallel 2`.
+- **Только бесплатные стратегии, без модели на пары:** `--no-llm-mode`.
+- **Сервер недоступен (ошибки соединения):** отключите VPN или прокси.
+- **Повторный запуск** продолжает работу: пары, уже засчитанные судьёй, пропускаются.
 
-Подробности — в [docs/for-organizers.md](docs/for-organizers.md). Как устроен агент —
-в [docs/how-it-works.md](docs/how-it-works.md) и [docs/architecture.md](docs/architecture.md).
+Подробности — в [docs/for-organizers.md](docs/for-organizers.md). Как устроен агент — в
+[docs/how-it-works.md](docs/how-it-works.md) и [docs/architecture.md](docs/architecture.md), блок-схемы —
+в architecture.md. Журнал экспериментов — [experiments/LOG.md](experiments/LOG.md).
 
 ## Задача
 
@@ -192,11 +210,12 @@ hacker check tasks/example/test.txt --reference tasks/example/ref.py \
 | `hacker report` и `hacker progress` | Сравнить отчёты экспериментов и посмотреть состояние локального прогона |
 | `hacker import` и `hacker pack` | Подготовить папки задач из выданных материалов или упаковать результаты в ZIP |
 | `hacker fetch-cc` | Собрать локальный набор CodeContests. Для скачивания установи дополнение `.[data]` |
-| `hacker contest` и `hacker watch` | Работать с официальным судьёй и смотреть вердикты. `--dry-run` готовит файлы без отправки |
+| `hacker run` | Закрытое тестирование: все задачи, два режима параллельно, в пределах `--time-limit` (см. начало README) |
+| `hacker contest` и `hacker watch` | Работать с официальным судьёй и смотреть вердикты. `--dry-run` готовит файлы без отправки, `--time-limit` укладывает запуск в срок |
 
-Флаг `--strategies free` выбирает `samples,max,stress,slow-probe,mutate,stress-more`. Эти стратегии не делают отдельных запросов модели внутри пары. Анализ задачи обращается к модели. Флаг `--no-fallback` отключает сохранение догадки после поиска.
+Флаг `--strategies free` выбирает `samples,max,stress,slow-probe,mutate,ref-values,stress-more`. Эти стратегии не делают отдельных запросов модели внутри пары. Анализ задачи обращается к модели. Флаг `--no-fallback` отключает сохранение догадки после поиска.
 
-Без `--strategies` команды `contest` и `solve` проходят три ступени для оставшихся пар (`solve` пишет итог в `<out>/<задача>/`, находки ступеней — в `<out>/steps/`). Сначала `free`, затем `tl,targeted,stress-more`, затем `diff-gen,direct,tl,stress-more`. Явный `--strategies` у `contest` выбирает режим первого раунда и переключает стандартное число раундов на два, у `solve` — один проход. `--rounds` задаёт число раундов явно.
+Без `--strategies` команды `contest` и `solve` проходят три ступени для оставшихся пар (`solve` пишет итог в `<out>/<задача>/`, находки ступеней — в `<out>/steps/`). Сначала `free`, затем `tl,targeted,stress-more`, затем `tl-search,diff-gen,direct,tl,stress-more`. Явный `--strategies` у `contest` выбирает режим первого раунда и переключает стандартное число раундов на два, у `solve` — один проход. `--rounds` задаёт число раундов явно.
 
 ```bash
 hacker solve tasks/example --use-reference --strategies free --no-fallback --out .cache/answers
