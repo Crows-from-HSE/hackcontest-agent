@@ -42,7 +42,10 @@ INPUT FORMAT AND CONSTRAINTS:
 {spec}
 
 Requirements:
-- Read the whole stdin (sys.stdin.read()), split into lines/tokens and check EVERY constraint:
+- Read the whole stdin (sys.stdin.read()) and parse it as TOKENS (data.split()), not line by
+  line: the samples are the ground truth for the layout, and they often put on one line what
+  the text describes as separate lines (29.11: "N" and "root" in one line). Check line
+  structure only where tokens alone are ambiguous. Then check EVERY constraint:
   token count, integer ranges, string lengths and alphabets, and relations between values
   that the Input section STATES (e.g. "l <= r", "all a_i are distinct", "the graph is a tree",
   "the sum of n over test cases").
