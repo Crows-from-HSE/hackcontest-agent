@@ -109,10 +109,39 @@ def _cmd_solve(args: argparse.Namespace) -> None:
     print(json.dumps(stats))
 
 
-def _cmd_contest(args: argparse.Namespace) -> None:
+def contest_llm_config(cfg, origin: str, token: str, from_env: bool):
+    """The model for `hacker contest`: the judge's endpoint with the team key, or (with
+    --llm-from-env) LLM_BASE_URL / LLM_API_KEY / LLM_MODEL from .env (29.11: zveno.ai)."""
     from dataclasses import replace
 
-    from hacker.contest_api import CONTEST_MODEL, ContestAPI, ContestError
+    from hacker.contest_api import CONTEST_MODEL
+
+    # Either way: a call that hits the hourly quota waits (~30 min of retries) instead of
+    # leaving the task analysis without a validator or generator; tl answers reasoned past
+    # 4096 tokens and lost the program (28.11, task 9).
+    common = {
+        "rate_limit_retries": max(cfg.rate_limit_retries, 20),
+        "max_tokens": max(cfg.max_tokens, 8192),
+    }
+    if from_env:
+        if not (cfg.base_url and cfg.model):
+            raise SystemExit("--llm-from-env: set LLM_BASE_URL and LLM_MODEL in .env")
+        return replace(cfg, **common)
+    # extra_body of another provider (.env of the experiments) must not reach the judge's one.
+    return replace(
+        cfg,
+        base_url=f"{origin}/v1",
+        api_key=token,
+        # HACK_MODEL: if the organizers switch the model (finals).
+        model=os.environ.get("HACK_MODEL") or CONTEST_MODEL,
+        extra_body=None,
+        **common,
+    )
+
+
+def _cmd_contest(args: argparse.Namespace) -> None:
+
+    from hacker.contest_api import ContestAPI, ContestError
     from hacker.llm import LLM, LLMConfig
     from hacker.online import download_tasks, read_catalogue, run_rounds
 
@@ -129,23 +158,7 @@ def _cmd_contest(args: argparse.Namespace) -> None:
 
         print(f"Contest workspace: {run}", flush=True)
         tasks = download_tasks(api, catalogue, run / "tasks")
-        # The team quota is per hour: a call that hits it waits for the next hour (~30 min of
-        # retries) instead of leaving the task analysis without a validator or generator.
-        # extra_body of another provider (.env of the experiments) must not reach this one.
-        llm = LLM(
-            replace(
-                cfg,
-                base_url=f"{api.origin}/v1",
-                api_key=api.token,
-                # HACK_MODEL: if the organizers switch the model (finals).
-                model=os.environ.get("HACK_MODEL") or CONTEST_MODEL,
-                extra_body=None,
-                rate_limit_retries=max(cfg.rate_limit_retries, 20),
-                # tl answers reasoned past 4096 tokens and lost the program (28.11, task 9);
-                # the output quota (500k/hour) is not the bottleneck, the input one is.
-                max_tokens=max(cfg.max_tokens, 8192),
-            )
-        )
+        llm = LLM(contest_llm_config(cfg, api.origin, api.token, args.llm_from_env))
         args.workdir = args.workdir or run / "work"
 
         from hacker.ladder import LADDER, new_generator_for_step, step_args, step_for_round
@@ -475,6 +488,12 @@ def main(argv: list[str] | None = None) -> None:
     )
     contest.add_argument(
         "--out", type=Path, default=Path("data/contest"), help="workspace (default: data/contest)"
+    )
+    contest.add_argument(
+        "--llm-from-env",
+        action="store_true",
+        help="the model from LLM_BASE_URL / LLM_API_KEY / LLM_MODEL in .env (e.g. zveno.ai) "
+        "instead of the judge's endpoint",
     )
     contest.add_argument("--dry-run", action="store_true", help="prepare files without uploading")
     contest.add_argument(
