@@ -337,6 +337,10 @@ Your program may `import hacktools as ht` (always available) for big or structur
   red-black tree (color "R"/"B"); break ONE property on purpose for an invalid one.
 - ht.relabel(root, left, right, *values, seed=0): random node ids, same tree.
 - ht.distinct_points(n, lo, hi, kind="random"|"grid"|"line"|"circle"|"clusters", seed=0).
+- ht.spaced(n, items, gap, fill=0, start=0): items placed `gap` apart in a fill array (beats
+  a window limit `i + K`: gap > K). ht.periodic(n, pattern): a repeated pattern (the same
+  value / prefix XOR many times). ht.equal_runs(n, values, run): runs of equal values (ties
+  of the maximum, equal keys).
 - ht.disjoint_boxes(n, sizes, seed=0) -> [(low corner, high corner)]: axis-aligned boxes in
   [0, sizes[d]] that do not intersect (any dimension count), for "objects do not overlap".
 The program must still print ONLY the input and respect every constraint."""

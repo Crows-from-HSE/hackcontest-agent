@@ -413,3 +413,30 @@ def disjoint_boxes(
             hi.append(x2)
         out.append((tuple(lo), tuple(hi)))
     return out
+
+
+# --- long-range and repetitive arrays ----------------------------------------------------
+
+
+def spaced(n: int, items: Sequence[int], gap: int, fill: int = 0, start: int = 0) -> list[int]:
+    """An array of n values `fill` with items[k] at position start + k*gap: elements that
+    matter placed farther apart than a solution's window (`j <= i + K` → use gap > K)."""
+    out = [fill] * n
+    for k, v in enumerate(items):
+        pos = start + k * gap
+        if pos >= n:
+            raise ValueError("array too short for these items at this gap")
+        out[pos] = v
+    return out
+
+
+def periodic(n: int, pattern: Sequence[int]) -> list[int]:
+    """`pattern` repeated to length n: the same values / prefix sums / prefix XORs come back
+    many times (beats code that keeps only the last few occurrences of a key)."""
+    return [pattern[i % len(pattern)] for i in range(n)]
+
+
+def equal_runs(n: int, values: Sequence[int], run: int) -> list[int]:
+    """Runs of `run` equal elements cycling through `values` (ties of the maximum,
+    equal keys, many equal neighbours)."""
+    return [values[(i // run) % len(values)] for i in range(n)]
