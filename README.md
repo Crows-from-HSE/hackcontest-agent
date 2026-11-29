@@ -28,6 +28,7 @@ export HACK_TOKEN=<ключ команды>      # или HACK_TOKEN_FILE=<фа�
 hacker run --client client.py                       # все задачи, не дольше 30 минут
 hacker run --client client.py --only 3 --time-limit 6     # одна задача, не дольше 6 минут
 hacker run --client client.py --only 1,2,5          # несколько задач
+hacker run --client client.py --only 3-1,3-4        # отдельные решения (пары)
 ```
 
 Без установки пакета (нужны только `openai` и `python-dotenv`): `pip install openai python-dotenv && PYTHONPATH=src python -m hacker.cli run --client client.py`.

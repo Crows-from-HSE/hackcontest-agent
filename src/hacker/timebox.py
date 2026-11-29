@@ -16,6 +16,10 @@ from collections.abc import Callable
 
 # Shares of the time left that rounds 1, 2, 3+ may use; the rest stays for later rounds.
 ROUND_SHARE = {1: 0.45, 2: 0.6}
+# A short run (one task in 6 minutes): later rounds cost a verdict wait and a new analysis,
+# so the first round gets almost everything.
+SHORT_RUN_MINUTES = 10.0
+SHORT_ROUND_SHARE = {1: 0.8, 2: 0.9}
 ANALYSIS_SECONDS = 75.0  # per task and round: spec, validator, checker, generator (LLM)
 MIN_ROUND_SECONDS = 60.0  # do not start a round with less time left than this
 
@@ -23,6 +27,7 @@ MIN_ROUND_SECONDS = 60.0  # do not start a round with less time left than this
 class Timebox:
     def __init__(self, minutes: float, margin: float = 45.0):
         self.started = time.perf_counter()
+        self.minutes = minutes
         self.hard = self.started + minutes * 60.0
         self.end = self.hard - margin
 
@@ -35,7 +40,8 @@ class Timebox:
     def pair_seconds(self, rnd: int, nominal: float, waves: int = 1) -> float:
         """Seconds per pair for round `rnd`: its share of the time left, split over `waves`
         groups of tasks run one after another, minus the task analysis; at most `nominal`."""
-        share = ROUND_SHARE.get(rnd, 1.0)
+        shares = SHORT_ROUND_SHARE if self.minutes <= SHORT_RUN_MINUTES else ROUND_SHARE
+        share = shares.get(rnd, 1.0)
         per = self.left() * share / max(1, waves) - ANALYSIS_SECONDS
         return max(20.0, min(nominal, per))
 

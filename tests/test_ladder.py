@@ -125,7 +125,7 @@ def test_timebox_cuts_rounds_to_the_time_left():
 
     box = Timebox(6)  # one task, one launch
     first = box.pair_seconds(1, 300.0, waves=1)
-    assert 20.0 <= first < 300.0  # under a third of 6 minutes, not the full 300 s step
+    assert 150.0 <= first < 300.0  # most of a short run goes to round 1, not the full step
     assert box.pair_seconds(1, 300.0, waves=3) < first
     assert waves(5, 2) == 3 and waves(5, 5) == 1 and waves(0, 3) == 1
     big = Timebox(30)

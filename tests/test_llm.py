@@ -198,3 +198,28 @@ def test_diff_gen_does_not_show_reference_code(tmp_path):
     DiffGen(rounds=1).run(session)
     content = llm.prompts[0][1]["content"]
     assert "AUTHOR_REF_MARKER" not in content and "not available" in content
+
+
+def test_concurrency_429_is_retried_soon(monkeypatch):
+    """29.11: "too many generations at once" frees in seconds; no minutes of backoff."""
+    from hacker import llm as llm_mod
+    from hacker.llm import LLM, LLMConfig
+
+    waits: list[float] = []
+    monkeypatch.setattr(llm_mod.time, "sleep", lambda s: waits.append(s))
+
+    class Busy(Exception):
+        status_code = 429
+
+    calls = {"n": 0}
+
+    class Twice(LLM):
+        def _complete(self, messages, temperature, max_tokens):
+            calls["n"] += 1
+            if calls["n"] <= 3:
+                raise Busy("Error code: 429 - Достигнут лимит одновременных генераций")
+            return "ok", 1, 1
+
+    llm = Twice(LLMConfig(base_url="x", model="m"))
+    assert llm.chat("hi") == "ok"
+    assert len(waits) == 3 and max(waits) <= 3.0
