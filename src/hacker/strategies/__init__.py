@@ -36,7 +36,7 @@ from hacker.strategies.basic import (
     Stress,
     StressMore,
 )
-from hacker.strategies.llm import DiffGen, Direct, Naive, Targeted, TimeLimit
+from hacker.strategies.llm import DiffGen, Direct, Naive, Targeted, TimeLimit, TimeLimitSearch
 
 ALL: dict[str, type[Strategy]] = {
     "samples": Samples,
@@ -48,6 +48,7 @@ ALL: dict[str, type[Strategy]] = {
     "direct": Direct,
     "diff-gen": DiffGen,
     "tl": TimeLimit,
+    "tl-search": TimeLimitSearch,
     "max": MaxStress,
     "stress-more": StressMore,
     "naive": Naive,  # baseline only, not in the default order

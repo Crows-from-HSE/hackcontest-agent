@@ -134,6 +134,83 @@ class TimeLimit:
             ]
 
 
+class TimeLimitSearch:
+    """`tl` as a search: the model writes a seeded generator of the slow structure, the agent
+    runs many seeds, times the solution on each and reports the slowest one back.
+
+    29.11, finals task 5: four TL/WA tests came from a hand-run script (not the agent) that
+    did exactly this loop: a parametrised construction, local runs, keep the slowest. One
+    `tl` program printing one input guessed the parameters once and lost.
+    """
+
+    name = "tl-search"
+    uses_llm = True
+
+    def __init__(self, rounds: int = 3, seeds: int = 12):
+        self.rounds = rounds
+        self.seeds = seeds
+
+    def run(self, s: Session) -> None:
+        if not s.can_call_llm():
+            return
+        from hacker.runner import Solution
+
+        tl = s.ctx.task.time_limit
+        prompt = prompts.TL_ATTACK.format(
+            statement=s.ctx.task.statement, spec=s.ctx.spec_text, lang=s.lang, code=_code(s)
+        )
+        prompt += prompts.TOOLKIT + prompts.TL_SEARCH.format(seeds=self.seeds)
+        messages = [{"role": "user", "content": prompt}]
+        for r in range(self.rounds):
+            if not s.can_call_llm():
+                return
+            answer = s.chat(messages, tag=self.name, sample=r)
+            program = extract_code(answer, "python")
+            produced = invalid = errors = 0
+            best, best_ref, invalid_example, best_note = 0.0, 0.0, "", ""
+            if program:
+                gen = Solution.from_code(program, ".py", name="tlgen.py")
+                for seed in range(1, self.seeds + 1):
+                    out = gen.run("", 10.0, args=[str(seed)])
+                    if not out.ok or not out.stdout.strip():
+                        errors += 1
+                        if errors >= 4 and produced == 0:
+                            break
+                        continue
+                    produced += 1
+                    res = s.check(out.stdout, self.name)
+                    if s.found is not None or s.out_of_budget():
+                        return
+                    if res is None:
+                        continue
+                    if res.valid is False:
+                        invalid += 1
+                        invalid_example = invalid_example or res.reason[:200]
+                    elif res.wrong is not None and res.wrong.time > best:
+                        best = res.wrong.time
+                        best_ref = res.ref.time if res.ref is not None else 0.0
+                        best_note = f", seed {seed}"
+            else:
+                s.program_error = "no ```python block"
+            messages += [
+                {"role": "assistant", "content": answer},
+                {
+                    "role": "user",
+                    "content": prompts.TL_SEARCH_RETRY.format(
+                        seeds=self.seeds,
+                        produced=produced,
+                        invalid=invalid,
+                        invalid_example=invalid_example or "none",
+                        errors=errors,
+                        best=best,
+                        tl=tl,
+                        ref=best_ref,
+                        best_note=best_note,
+                    ),
+                },
+            ]
+
+
 class Naive:
     """Baseline from the ТЗ rubric (0 points): one request, the answer is submitted as is.
 

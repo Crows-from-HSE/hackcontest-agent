@@ -24,7 +24,7 @@ class Step:
 LADDER: tuple[Step, ...] = (
     Step(tuple(PRESETS["free"]), 300.0, 12),
     Step(("tl", "targeted", "stress-more"), 600.0, 8),
-    Step(("diff-gen", "direct", "tl", "stress-more"), 900.0, 10),
+    Step(("tl-search", "diff-gen", "direct", "tl", "stress-more"), 900.0, 10),
 )
 
 
