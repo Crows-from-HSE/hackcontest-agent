@@ -253,6 +253,7 @@ def _cmd_contest(args: argparse.Namespace) -> None:
             resume=args.resume,
             deadline=args.deadline * 60 if args.deadline else None,
             dry_run=args.dry_run,
+            one_shot=not args.multi_submit,
             verified_only=args.verified_only,
             timebox=timebox,
             fresh=args.fresh and args.dry_run,
@@ -579,6 +580,12 @@ def main(argv: list[str] | None = None) -> None:
         "instead of the judge's endpoint",
     )
     contest.add_argument("--dry-run", action="store_true", help="prepare files without uploading")
+    contest.add_argument(
+        "--multi-submit",
+        action="store_true",
+        help="send another test to a pair the judge did not credit (default: one test per "
+        "pair, never a second one; guesses go last — closed testing, 29.11)",
+    )
     contest.add_argument(
         "--verified-only",
         action="store_true",

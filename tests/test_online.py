@@ -314,6 +314,103 @@ def test_rounds_attack_only_unhacked_pairs_and_skip_rejected_tests(tmp_path):
     assert api.uploads == [["7-1.in", "7-2.in"], ["7-2.in"]]
 
 
+def test_one_shot_sends_one_test_per_pair_and_guesses_last(tmp_path):
+    """Closed testing (29.11): one test per pair. 7-2's rejected test is final, 7-3's guess
+    waits for the end of the run and is dropped once round 2 proves a test for it."""
+    import types
+
+    from hacker.online import Target, UploadLimits, run_rounds
+    from hacker.task import Task
+
+    root = tmp_path / "tasks" / "7"
+    root.mkdir(parents=True)
+    (root / "statement.md").write_text("x\n", encoding="utf-8")
+    pairs = ("7-1", "7-2", "7-3")
+    for p in pairs:
+        (root / f"wrong_{p}.py").write_text("print(0)\n", encoding="utf-8")
+    task = Task.load(root)
+    targets = [Target.from_api(_row(p)) for p in pairs]
+
+    class Api:
+        def __init__(self):
+            self.uploads, self.tried = [], {}
+
+        def progress(self):
+            results = {p: self.tried.get(p, []) for p in pairs}
+            results["7-1"] = "HACKED" if "7-1" in self.tried else []
+            return {"pending_submissions": [], "results": results}
+
+        def submit(self, name, body, key):
+            with ZipFile(io.BytesIO(body)) as files:
+                names = files.namelist()
+            self.uploads.append(names)
+            self.last = body
+            for n in names:
+                self.tried[n[:-3]] = [{"verdict": "OK"}]
+            return {"submission_id": f"s{len(self.uploads)}"}
+
+    seen = []
+
+    class Agent:
+        rejected = {}
+
+        def __init__(self):
+            self.analyzer = types.SimpleNamespace(judge_accepted={})
+
+        def solve(self, task, out_dir=None, only=None):
+            seen.append(sorted(only))
+            d = out_dir / task.name
+            d.mkdir(parents=True, exist_ok=True)
+            results = []
+            for w in sorted(only):
+                (d / f"{w[:-3]}.txt").write_text(f"{len(seen)}\n", encoding="utf-8")
+                guess = w == "wrong_7-3.py" and len(seen) == 1  # proven only in round 2
+                results.append({"wrong": w, "found": True, "verified": not guess})
+            (d / "report.json").write_text(json.dumps({"results": results}), encoding="utf-8")
+            return [type("R", (), {"as_dict": lambda self, r=r: r})() for r in results]
+
+    api = Api()
+    run_rounds(
+        api,
+        [task],
+        targets,
+        UploadLimits.from_api(LIMITS),
+        tmp_path,
+        lambda rnd, waves=1: Agent(),
+        rounds=2,
+        verdict_timeout=0,
+        log=lambda *_: None,
+        one_shot=True,
+    )
+    assert seen == [["wrong_7-1.py", "wrong_7-2.py", "wrong_7-3.py"], ["wrong_7-3.py"]]
+    assert api.uploads == [["7-1.in"], ["7-2.in"], ["7-3.in"]]  # one archive per pair
+    assert ZipFile(io.BytesIO(api.last)).read("7-3.in") == b"2\n"  # round 2's proven test
+
+
+def test_one_shot_submitter_refuses_a_second_test_for_a_pair(tmp_path):
+    from hacker.online import Ledger, Submitter, Upload, UploadLimits
+
+    class Api:
+        sent = 0
+
+        def progress(self):
+            return {"pending_submissions": []}
+
+        def submit(self, name, body, key):
+            Api.sent += 1
+            return {}
+
+    ledger = Ledger(tmp_path / "submitted.json")
+    sub = Submitter(Api(), UploadLimits.from_api(LIMITS), tmp_path, ledger, one_shot=True)
+    sub.upload(Upload("tests-a.zip", b"a", [("8-1", "d1")], 1))
+    # another process (its own ledger object on the same file) must not send 8-1 again
+    other = Submitter(
+        Api(), UploadLimits.from_api(LIMITS), tmp_path, Ledger(ledger.path), one_shot=True
+    )
+    assert other.upload(Upload("tests-b.zip", b"b", [("8-1", "d2")], 1)) is None
+    assert Api.sent == 1
+
+
 def test_watch_shows_the_local_run_per_pair():
     import re
 

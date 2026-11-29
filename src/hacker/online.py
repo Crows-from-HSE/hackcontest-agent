@@ -260,6 +260,12 @@ def hacked_pairs(progress: dict) -> set[str]:
     return {pair for pair, v in results.items() if isinstance(v, str) and v.upper() == "HACKED"}
 
 
+def spent_pairs(progress: dict) -> set[str]:
+    """Pairs the judge already has a test of ours for and has not credited (attempts listed)."""
+    results = progress.get("results") or {}
+    return {pair for pair, v in results.items() if isinstance(v, list) and v}
+
+
 class Ledger:
     """What this workspace uploaded: sha256 of every test per pair, uploads and bytes.
 
@@ -340,12 +346,14 @@ def task_uploads(
     verified_only: bool = False,
     log: Callable[[str], None] = print,
     inputs: Path | None = None,
+    one_shot: bool = False,
 ) -> list[Upload]:
     """Uploads for one task: verified tests first, then guesses in their own archives.
 
     Skipped: pairs the judge already credited, tests already sent to that pair, inputs over
     the judge limit and guesses over GUESS_MAX_BYTES. Every packed test is also written to
-    `inputs/<pair>.in` for a manual upload.
+    `inputs/<pair>.in` for a manual upload. `one_shot`: one test per pair ever (closed
+    testing, 29.11), so a pair with any test sent is skipped and every archive holds one pair.
     """
     status = {r["wrong"]: r.get("status") or _status(r) for r in results}
     ledger.refresh()  # another process may have uploaded meanwhile
@@ -361,7 +369,7 @@ def task_uploads(
                 continue
             test = normalize_test(path.read_text(encoding="utf-8"))
             digest = test_digest(test)
-            if ledger.sent(target.pair, digest):
+            if ledger.sent(target.pair, digest) or (one_shot and ledger.digests(target.pair)):
                 continue
             contents = test.encode("utf-8")
             if len(contents) > min(target.input_limit, limits.input_bytes, limits.uncompressed):
@@ -376,8 +384,9 @@ def task_uploads(
                 inputs.mkdir(parents=True, exist_ok=True)
                 (inputs / f"{target.pair}.in").write_bytes(contents)
         prefix = "tests" if kind == "verified" else "guesses"
-        for start in range(0, len(batch), limits.files):
-            part = batch[start : start + limits.files]
+        step = 1 if one_shot else limits.files
+        for start in range(0, len(batch), step):
+            part = batch[start : start + step]
             for name, body, files in _archives(part, limits.upload, prefix):
                 size = sum(len(c) for f, c in part if f in files)
                 uploads.append(Upload(name, body, [digests[f] for f in files], size))
@@ -398,7 +407,9 @@ class Submitter:
         ledger: Ledger,
         dry_run: bool = False,
         log: Callable[[str], None] = print,
+        one_shot: bool = False,
     ):
+        self.one_shot = one_shot
         self.api, self.limits, self.ledger, self.dry_run, self.log = (
             api,
             limits,
@@ -412,7 +423,17 @@ class Submitter:
 
     def upload(self, item: Upload) -> dict | None:
         with self._lock:
-            return self._upload(item)
+            if not self.one_shot:
+                return self._upload(item)
+            # One test per pair: check and upload under a lock shared by every process of
+            # this workspace, so two of them never both send a test to one pair.
+            with _locked(self.ledger.path.with_suffix(".send.lock")):
+                self.ledger.refresh()
+                taken = [pair for pair, _ in item.tests if self.ledger.digests(pair)]
+                if taken:
+                    self.log(f"NOT uploaded {item.name}: {', '.join(taken)} already has a test")
+                    return None
+                return self._upload(item)
 
     def _upload(self, item: Upload) -> dict | None:
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -528,6 +549,7 @@ def run_rounds(
     resume: bool = False,
     deadline: float | None = None,
     dry_run: bool = False,
+    one_shot: bool = False,
     verified_only: bool = False,
     verdict_timeout: float = 1200.0,
     log: Callable[[str], None] = print,
@@ -540,130 +562,160 @@ def run_rounds(
     `agent_for_round(rnd, waves)`: `waves` = how many groups of `task_parallel` tasks the
     round runs one after another (a time-limited run splits its time by it). `timebox`
     (hacker.timebox.Timebox): no round starts without enough time left, the verdict wait and
-    the start of new tasks are cut to it."""
+    the start of new tasks are cut to it.
+
+    `one_shot` (closed testing, 29.11: one test per pair, no second try): a pair that has
+    any test of ours is never attacked or sent again, and guesses wait until the end of the
+    run, so a proven test found later (another round or process) is not blocked by them."""
     ledger = Ledger(run / "submitted.json")
-    submitter = Submitter(api, limits, run, ledger, dry_run, log)
+    submitter = Submitter(api, limits, run, ledger, dry_run, log, one_shot=one_shot)
     by_group: dict[str, list[Target]] = defaultdict(list)
     for target in targets:
         by_group[target.group].append(target)
-    for rnd in range(1, rounds + 1):
-        if timebox is not None and rnd > 1 and not timebox.can_start_round():
-            log(f"time limit: {max(0.0, timebox.left()):.0f} s left, no round {rnd}")
-            return
-        wait = verdict_timeout
-        if timebox is not None:
-            wait = max(0.0, min(verdict_timeout, timebox.left() - 120.0))
-        progress = api.progress() if rnd == 1 else wait_verdicts(api, wait, log)
-        if fresh:  # rehearsal (dry run): every pair as if nothing were hacked yet
-            progress = {"results": {}}
-        hacked = hacked_pairs(progress)
-        todo = {
-            group: {t.source_name for t in ts if t.pair not in hacked}
-            for group, ts in by_group.items()
-        }
-        todo = {group: names for group, names in todo.items() if names}
-        left = sum(len(names) for names in todo.values())
-        log(f"\n=== round {rnd}: {left} pairs left, {len(hacked)} hacked (judge)")
-        if not todo:
-            log("all pairs are hacked")
-            return
-        from hacker.timebox import waves as _waves
+    held: list[Upload] = []
 
-        agent = agent_for_round(rnd, _waves(len(todo), task_parallel))
-        agent.rejected = {
-            f"{t.group}/{t.source_name}": ledger.digests(t.pair)
-            for t in targets
-            if t.pair not in hacked and ledger.digests(t.pair) and not fresh
-        }
-        # Sent and not credited: the judge accepted the wrong output there, so a generated
-        # checker must accept it too (27.11: a checker that forgot the Alt key press
-        # "verified" two false WA on wrong_3-4).
-        roots = {task.name: task.root for task in tasks}
-        invalid = invalid_pairs(progress)
-        accepted: dict[str, list[tuple[str, Path]]] = defaultdict(list)
-        rejected_inputs: dict[str, list[str]] = defaultdict(list)
-        for (pair, _digest), test in sent_tests(run, ledger).items():
-            target = next((t for t in targets if t.pair == pair), None)
-            if target is None or pair in hacked or target.group not in roots:
-                continue
-            if pair in invalid:  # an invalid input says nothing about the checker
-                rejected_inputs[target.group].append(test)
-            else:
-                accepted[target.group].append((test, roots[target.group] / target.source_name))
-        if hasattr(agent, "analyzer"):
-            agent.analyzer.judge_accepted = dict(accepted)
-            agent.analyzer.judge_invalid = dict(rejected_inputs)
-        if invalid:
-            log(
-                f"judge: INVALID_TEST on {', '.join(sorted(invalid))} — validators must reject them"
-            )
-        by_source = {(t.group, t.source_name): t for t in targets}
+    def send(item: Upload) -> None:
+        if one_shot and item.name.startswith("guesses"):
+            held.append(item)
+        else:
+            submitter.upload(item)
 
-        def upload_pair(task: Task, res, hacked=hacked, by_source=by_source) -> None:
-            target = by_source.get((task.name, res.wrong))
-            if target is None or target.pair in hacked or res.test is None:
+    try:
+        for rnd in range(1, rounds + 1):
+            if timebox is not None and rnd > 1 and not timebox.can_start_round():
+                log(f"time limit: {max(0.0, timebox.left()):.0f} s left, no round {rnd}")
                 return
-            results = [{"wrong": res.wrong, "found": True, "verified": res.verified}]
-            with TemporaryDirectory() as tmp:
-                (Path(tmp) / f"{Path(res.wrong).stem}.txt").write_text(res.test, encoding="utf-8")
-                items = task_uploads(
-                    [target],
+            wait = verdict_timeout
+            if timebox is not None:
+                wait = max(0.0, min(verdict_timeout, timebox.left() - 120.0))
+            progress = api.progress() if rnd == 1 else wait_verdicts(api, wait, log)
+            if fresh:  # rehearsal (dry run): every pair as if nothing were hacked yet
+                progress = {"results": {}}
+            hacked = hacked_pairs(progress)
+            skip = set(hacked)
+            if one_shot and not fresh:  # sent and not credited: no second test is allowed
+                ledger.refresh()  # the other process's uploads too
+                spent = ({p for p, d in ledger.tests.items() if d} | spent_pairs(progress)) - hacked
+                if spent:
+                    log(f"one test per pair: {len(spent)} pairs already have one, not attacked")
+                skip |= spent
+            todo = {
+                group: {t.source_name for t in ts if t.pair not in skip}
+                for group, ts in by_group.items()
+            }
+            todo = {group: names for group, names in todo.items() if names}
+            left = sum(len(names) for names in todo.values())
+            log(f"\n=== round {rnd}: {left} pairs left, {len(hacked)} hacked (judge)")
+            if not todo:
+                log("all pairs are hacked")
+                return
+            from hacker.timebox import waves as _waves
+
+            agent = agent_for_round(rnd, _waves(len(todo), task_parallel))
+            agent.rejected = {
+                f"{t.group}/{t.source_name}": ledger.digests(t.pair)
+                for t in targets
+                if t.pair not in hacked and ledger.digests(t.pair) and not fresh
+            }
+            # Sent and not credited: the judge accepted the wrong output there, so a generated
+            # checker must accept it too (27.11: a checker that forgot the Alt key press
+            # "verified" two false WA on wrong_3-4).
+            roots = {task.name: task.root for task in tasks}
+            invalid = invalid_pairs(progress)
+            accepted: dict[str, list[tuple[str, Path]]] = defaultdict(list)
+            rejected_inputs: dict[str, list[str]] = defaultdict(list)
+            for (pair, _digest), test in sent_tests(run, ledger).items():
+                target = next((t for t in targets if t.pair == pair), None)
+                if target is None or pair in hacked or target.group not in roots:
+                    continue
+                if pair in invalid:  # an invalid input says nothing about the checker
+                    rejected_inputs[target.group].append(test)
+                else:
+                    accepted[target.group].append((test, roots[target.group] / target.source_name))
+            if hasattr(agent, "analyzer"):
+                agent.analyzer.judge_accepted = dict(accepted)
+                agent.analyzer.judge_invalid = dict(rejected_inputs)
+            if invalid:
+                names = ", ".join(sorted(invalid))
+                log(f"judge: INVALID_TEST on {names} — validators must reject them")
+            by_source = {(t.group, t.source_name): t for t in targets}
+
+            def upload_pair(task: Task, res, hacked=hacked, by_source=by_source) -> None:
+                target = by_source.get((task.name, res.wrong))
+                if target is None or target.pair in hacked or res.test is None:
+                    return
+                results = [{"wrong": res.wrong, "found": True, "verified": res.verified}]
+                with TemporaryDirectory() as tmp:
+                    (Path(tmp) / f"{Path(res.wrong).stem}.txt").write_text(
+                        res.test, encoding="utf-8"
+                    )
+                    items = task_uploads(
+                        [target],
+                        results,
+                        Path(tmp),
+                        hacked,
+                        ledger,
+                        limits,
+                        verified_only,
+                        log,
+                        inputs=run / "inputs",
+                        one_shot=one_shot,
+                    )
+                for item in items:
+                    send(item)
+
+            agent.on_pair = upload_pair
+            answers = run / ("answers" if rnd == 1 else f"answers-r{rnd}")
+            uploaded: set[str] = set()
+
+            def upload_task(
+                task: Task, results: list[dict], answers=answers, hacked=hacked, uploaded=uploaded
+            ) -> None:
+                uploaded.add(task.name)
+                for item in task_uploads(
+                    by_group[task.name],
                     results,
-                    Path(tmp),
+                    answers / task.name,
                     hacked,
                     ledger,
                     limits,
                     verified_only,
                     log,
                     inputs=run / "inputs",
-                )
-            for item in items:
+                    one_shot=one_shot,
+                ):
+                    send(item)
+
+            start_until = deadline
+            if timebox is not None:  # a task started later could not finish in time
+                room = max(0.0, timebox.left() - 90.0)
+                start_until = room if start_until is None else min(start_until, room)
+            summary = solve_all(
+                agent,
+                [task for task in tasks if task.name in todo],
+                answers,
+                task_parallel=task_parallel,
+                resume=resume,
+                deadline=start_until,
+                log=log,
+                only=todo,
+                on_done=upload_task,
+            )
+            log("\n" + format_summary(summary))
+            # Tasks finished by an earlier run (--resume) or whose upload failed: the ledger and
+            # the receipts make this a no-op for everything already sent.
+            rows = collect(answers, sorted(todo))["rows"]
+            for task in tasks:
+                mine = [r for r in rows if r["task"] == task.name]
+                if mine and task.name not in uploaded:
+                    upload_task(task, mine)
+            if dry_run:
+                log("dry run: no uploads, so no verdicts for another round")
+                return
+
+    finally:
+        for item in held:  # guesses last: no round can find a proven test for them now
+            try:
                 submitter.upload(item)
-
-        agent.on_pair = upload_pair
-        answers = run / ("answers" if rnd == 1 else f"answers-r{rnd}")
-        uploaded: set[str] = set()
-
-        def upload_task(
-            task: Task, results: list[dict], answers=answers, hacked=hacked, uploaded=uploaded
-        ) -> None:
-            uploaded.add(task.name)
-            for item in task_uploads(
-                by_group[task.name],
-                results,
-                answers / task.name,
-                hacked,
-                ledger,
-                limits,
-                verified_only,
-                log,
-                inputs=run / "inputs",
-            ):
-                submitter.upload(item)
-
-        start_until = deadline
-        if timebox is not None:  # a task started later could not finish in time
-            room = max(0.0, timebox.left() - 90.0)
-            start_until = room if start_until is None else min(start_until, room)
-        summary = solve_all(
-            agent,
-            [task for task in tasks if task.name in todo],
-            answers,
-            task_parallel=task_parallel,
-            resume=resume,
-            deadline=start_until,
-            log=log,
-            only=todo,
-            on_done=upload_task,
-        )
-        log("\n" + format_summary(summary))
-        # Tasks finished by an earlier run (--resume) or whose upload failed: the ledger and
-        # the receipts make this a no-op for everything already sent.
-        rows = collect(answers, sorted(todo))["rows"]
-        for task in tasks:
-            mine = [r for r in rows if r["task"] == task.name]
-            if mine and task.name not in uploaded:
-                upload_task(task, mine)
-        if dry_run:
-            log("dry run: no uploads, so no verdicts for another round")
-            return
+            except ContestError as exc:
+                log(f"guess {item.name}: {exc}")
