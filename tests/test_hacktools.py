@@ -105,3 +105,19 @@ def test_long_range_and_repetitive_arrays():
     assert a[1] == 5 and a[8001] == 7 and sum(1 for x in a if x) == 2
     assert ht.periodic(7, [1, 2, 3]) == [1, 2, 3, 1, 2, 3, 1]
     assert ht.equal_runs(6, [9, 4], 2) == [9, 9, 4, 4, 9, 9]
+
+
+def test_break_bst_globally_keeps_local_order():
+    import hacktools as ht
+
+    for seed in range(10):
+        root, left, right, key, color = ht.red_black_tree(60, seed=seed)
+        bad = ht.break_bst_globally(root, left, right, key, seed=seed)
+        assert sum(a != b for a, b in zip(key, bad, strict=True)) == 1
+        for v in range(1, 61):  # every parent/child pair still ordered
+            if left[v] is not None:
+                assert bad[left[v]] < bad[v]
+            if right[v] is not None:
+                assert bad[right[v]] > bad[v]
+        order = [bad[v] for v in ht.inorder(root, left, right)]
+        assert order != sorted(order)  # but not a search tree any more

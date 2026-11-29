@@ -196,6 +196,22 @@ def detect(code: str, lang: str, statement: str = "") -> list[Attack]:
                 "maximum size.",
             )
         )
+    # A search-tree check against the direct children only (29.11, finals wrong_3-5:
+    # `left->key >= key`, no lower/upper bound passed down the recursion).
+    local_bst = re.search(
+        r"(left|l|lc)\s*->\s*key\s*[<>]=?\s*key|key\s*[<>]=?\s*(left|l|lc)\s*->\s*key", src
+    )
+    bounds = re.search(r"\b(lo|hi|low|high|mn|mx|minv|maxv|lower|upper|bound)\b", src)
+    if local_bst and not bounds:
+        attacks.append(
+            Attack(
+                "local_bst_check",
+                "The search-tree order seems to be checked only between a node and its "
+                "children. Build a valid tree where one key breaks the bound of a grand-"
+                "ancestor while every parent/child pair is ordered (ht.red_black_tree / "
+                "ht.bst_keys, then ht.break_bst_globally); keep every other property valid.",
+            )
+        )
     # generic attacks (27.11, wrong_3-4: 3 calls went to overflow/anti_hash/recursion).
     attacks.sort(key=lambda a: a.name != "hash_collision")
     return attacks
