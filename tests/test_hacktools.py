@@ -41,3 +41,58 @@ def test_model_programs_can_import_hacktools():
     code = "import hacktools as ht\nprint(len(ht.fill_to_size(100, lambda i: 'ab')))\n"
     res = Solution.from_code(code, ".py", name="uses_tools.py").run("", 20.0)
     assert res.ok and res.stdout.strip() == str((100 - 32) // 3)
+
+
+def _rb_valid(root, left, right, key, color):
+    """Black height equal on all paths, no red-red, BST order, black root."""
+    if color[root] != "B":
+        return False
+
+    def walk(v, lo, hi):
+        if v is None:
+            return 1
+        if not (lo < key[v] < hi):
+            return -1
+        for c in (left[v], right[v]):
+            if c is not None and color[v] == "R" and color[c] == "R":
+                return -1
+        a, b = walk(left[v], lo, key[v]), walk(right[v], key[v], hi)
+        if a < 0 or a != b:
+            return -1
+        return a + (color[v] == "B")
+
+    return walk(root, float("-inf"), float("inf")) > 0
+
+
+def test_tree_builders():
+    import hacktools as ht
+
+    for seed in range(20):
+        root, left, right, key, color = ht.red_black_tree(200, seed=seed)
+        assert _rb_valid(root, left, right, key, color)
+        r2, l2, rr2, k2, c2 = ht.relabel(root, left, right, key, color, seed=seed)
+        assert _rb_valid(r2, l2, rr2, k2, c2) and sorted(k2[1:]) == sorted(key[1:])
+    for shape in ("random", "left_chain", "right_chain", "zigzag", "complete"):
+        root, left, right = ht.random_binary_tree(50, shape=shape, seed=1)
+        children = [c for c in left[1:] + right[1:] if c is not None]
+        assert sorted(children + [root]) == list(range(1, 51))
+        key = ht.bst_keys(root, left, right, range(100, 150))
+        assert [key[v] for v in ht.inorder(root, left, right)] == list(range(100, 150))
+
+
+def test_multitest_and_bits_and_geometry():
+    import hacktools as ht
+
+    for kind in ("equal", "one_big", "random"):
+        sizes = ht.split_total(200000, 7, kind, minimum=2, seed=3)
+        assert sum(sizes) == 200000 and min(sizes) >= 2 and len(sizes) == 7
+    for kind in ("all_ones", "powers", "high_bit", "dense", "low_bits"):
+        assert all(0 <= v < 2**18 for v in ht.bit_values(100, 18, kind, seed=1))
+    for kind in ("random", "grid", "line", "circle", "clusters"):
+        pts = ht.distinct_points(300, -(10**4), 10**4, kind, seed=2)
+        assert len(set(pts)) == 300 and all(-(10**4) <= c <= 10**4 for p in pts for c in p)
+    boxes = ht.disjoint_boxes(100, [10**4, 10**4, 10**9], seed=4)
+    for i, (a1, b1) in enumerate(boxes):
+        assert all(a1[d] < b1[d] for d in range(3))
+        for a2, b2 in boxes[i + 1 :]:
+            assert any(b1[d] <= a2[d] or b2[d] <= a1[d] for d in range(3))

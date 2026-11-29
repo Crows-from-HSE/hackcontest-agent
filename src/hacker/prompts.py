@@ -325,4 +325,18 @@ Your program may `import hacktools as ht` (always available) for big or structur
   "all_equal". Use against greedy, sorting and search-tree code.
 - ht.big_number(digits, seed=0) -> str: an integer with exactly `digits` digits.
 - ht.path_edges(n), ht.star_edges(n): 1-based edges of a path / star (deep recursion, degree).
+- ht.split_total(total, parts, kind="random"|"equal"|"one_big", minimum=1, seed=0) -> sizes:
+  test-case sizes for "the sum of n over all test cases does not exceed X".
+- ht.bit_values(n, bits, kind) with kind "all_ones", "powers", "high_bit", "dense",
+  "low_bits": values below 2**bits with a bit pattern (AND/OR/XOR tasks).
+- ht.random_binary_tree(n, shape="random"|"left_chain"|"right_chain"|"zigzag"|"complete",
+  seed=0) -> (root, left, right), nodes 1..n, left[v]/right[v] a child or None;
+  ht.inorder(root, left, right); ht.bst_keys(root, left, right, keys) -> key[v] of a valid
+  binary SEARCH tree (pass duplicate keys to test equal keys).
+- ht.red_black_tree(n, seed=0, keys=None) -> (root, left, right, key, color): a VALID
+  red-black tree (color "R"/"B"); break ONE property on purpose for an invalid one.
+- ht.relabel(root, left, right, *values, seed=0): random node ids, same tree.
+- ht.distinct_points(n, lo, hi, kind="random"|"grid"|"line"|"circle"|"clusters", seed=0).
+- ht.disjoint_boxes(n, sizes, seed=0) -> [(low corner, high corner)]: axis-aligned boxes in
+  [0, sizes[d]] that do not intersect (any dimension count), for "objects do not overlap".
 The program must still print ONLY the input and respect every constraint."""

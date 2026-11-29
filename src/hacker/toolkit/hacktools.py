@@ -8,6 +8,7 @@ decides what to call. See docs/defense.md, «Инструменты для ге�
 
 from __future__ import annotations
 
+import math
 import random
 from collections.abc import Callable, Sequence
 
@@ -120,3 +121,295 @@ def path_edges(n: int) -> list[tuple[int, int]]:
 def star_edges(n: int) -> list[tuple[int, int]]:
     """Edges of the star with centre 1 (1-based)."""
     return [(1, i) for i in range(2, n + 1)]
+
+
+# --- sizes of a multitest ---------------------------------------------------------------
+
+
+def split_total(
+    total: int, parts: int, kind: str = "random", minimum: int = 1, seed: int = 0
+) -> list[int]:
+    """`parts` sizes (each >= minimum) summing to `total`, for "the sum of n over all test cases
+    does not exceed ...": "equal", "one_big" (one case takes almost all), "random"."""
+    if parts * minimum > total:
+        raise ValueError("total too small for that many parts")
+    rest = total - parts * minimum
+    if kind == "equal":
+        sizes = [minimum + rest // parts] * parts
+        for i in range(rest % parts):
+            sizes[i] += 1
+        return sizes
+    if kind == "one_big":
+        return [minimum + rest] + [minimum] * (parts - 1)
+    if kind == "random":
+        rng = random.Random(seed)
+        cuts = sorted(rng.randint(0, rest) for _ in range(parts - 1))
+        bounds = [0, *cuts, rest]
+        return [minimum + bounds[i + 1] - bounds[i] for i in range(parts)]
+    raise ValueError(f"unknown kind {kind!r}")
+
+
+def bit_values(n: int, bits: int, kind: str, seed: int = 0) -> list[int]:
+    """n values below 2**bits with a bit pattern: "all_ones" (2**bits-1), "powers" (single
+    bits), "high_bit" (top bit set, rest random), "dense" (random with many bits set),
+    "low_bits" (only the lowest few bits)."""
+    rng = random.Random(seed)
+    top = (1 << bits) - 1
+    if kind == "all_ones":
+        return [top] * n
+    if kind == "powers":
+        return [1 << rng.randrange(bits) for _ in range(n)]
+    if kind == "high_bit":
+        return [(1 << (bits - 1)) | rng.randrange(1 << (bits - 1)) for _ in range(n)]
+    if kind == "dense":
+        return [top & ~(1 << rng.randrange(bits)) & ~(1 << rng.randrange(bits)) for _ in range(n)]
+    if kind == "low_bits":
+        return [rng.randrange(1 << min(3, bits)) for _ in range(n)]
+    raise ValueError(f"unknown kind {kind!r}")
+
+
+# --- trees ------------------------------------------------------------------------------
+
+
+def random_binary_tree(
+    n: int, shape: str = "random", seed: int = 0
+) -> tuple[int, list[int | None], list[int | None]]:
+    """A binary tree on nodes 1..n: (root, left, right), left[v]/right[v] a child or None
+    (index 0 unused). shape: "random", "left_chain", "right_chain", "zigzag", "complete"."""
+    rng = random.Random(seed)
+    left: list[int | None] = [None] * (n + 1)
+    right: list[int | None] = [None] * (n + 1)
+    if n == 0:
+        return 0, left, right
+    if shape == "complete":
+        for v in range(1, n + 1):
+            left[v] = 2 * v if 2 * v <= n else None
+            right[v] = 2 * v + 1 if 2 * v + 1 <= n else None
+        return 1, left, right
+    for v in range(2, n + 1):
+        p = v - 1
+        if shape == "left_chain":
+            left[p] = v
+        elif shape == "right_chain":
+            right[p] = v
+        elif shape == "zigzag":
+            (left if v % 2 else right)[p] = v
+        elif shape == "random":
+            while True:  # a random free child slot among the nodes so far
+                p = rng.randint(1, v - 1)
+                side = left if rng.random() < 0.5 else right
+                if side[p] is None:
+                    side[p] = v
+                    break
+        else:
+            raise ValueError(f"unknown shape {shape!r}")
+    return 1, left, right
+
+
+def inorder(root: int, left: list[int | None], right: list[int | None]) -> list[int]:
+    """Nodes in symmetric order (iterative: deep chains are fine)."""
+    out: list[int] = []
+    stack: list[int] = []
+    v: int | None = root or None
+    while stack or v is not None:
+        while v is not None:
+            stack.append(v)
+            v = left[v]
+        v = stack.pop()
+        out.append(v)
+        v = right[v]
+    return out
+
+
+def bst_keys(
+    root: int, left: list[int | None], right: list[int | None], keys: Sequence[int]
+) -> list[int]:
+    """key[v] for a binary SEARCH tree: the sorted `keys` assigned in symmetric order
+    (index 0 unused). Pass keys with duplicates to test how a solution treats equal keys."""
+    key = [0] * len(left)
+    for v, k in zip(inorder(root, left, right), sorted(keys), strict=False):
+        key[v] = k
+    return key
+
+
+def red_black_tree(n: int, seed: int = 0, keys: Sequence[int] | None = None):
+    """A VALID red-black tree with n nodes built by standard insertions: (root, left, right,
+    key, color), nodes 1..n, color[v] in {"R", "B"}, root black. Break one property on purpose
+    (recolor a node, swap two keys, add a red child to a red node) to get an invalid tree."""
+    rng = random.Random(seed)
+    if keys is None:
+        keys = rng.sample(range(1, 10 * n + 10), n)
+    left: list[int | None] = [None] * (n + 1)
+    right: list[int | None] = [None] * (n + 1)
+    parent: list[int | None] = [None] * (n + 1)
+    key = [0] * (n + 1)
+    color = ["B"] * (n + 1)
+    root: int | None = None
+
+    def rotate(x: int, to_left: bool) -> None:
+        nonlocal root
+        y = right[x] if to_left else left[x]
+        assert y is not None
+        if to_left:
+            right[x] = left[y]
+            if left[y] is not None:
+                parent[left[y]] = x
+        else:
+            left[x] = right[y]
+            if right[y] is not None:
+                parent[right[y]] = x
+        parent[y] = parent[x]
+        p = parent[x]
+        if p is None:
+            root = y
+        elif left[p] == x:
+            left[p] = y
+        else:
+            right[p] = y
+        if to_left:
+            left[y] = x
+        else:
+            right[y] = x
+        parent[x] = y
+
+    for z, k in enumerate(keys, 1):
+        key[z], color[z] = k, "R"
+        y, x = None, root
+        while x is not None:
+            y = x
+            x = left[x] if k < key[x] else right[x]
+        parent[z] = y
+        if y is None:
+            root = z
+        elif k < key[y]:
+            left[y] = z
+        else:
+            right[y] = z
+        while parent[z] is not None and color[parent[z]] == "R":
+            p = parent[z]
+            g = parent[p]
+            assert g is not None
+            uncle = right[g] if left[g] == p else left[g]
+            if uncle is not None and color[uncle] == "R":
+                color[p] = color[uncle] = "B"
+                color[g] = "R"
+                z = g
+                continue
+            if left[g] == p:
+                if right[p] == z:
+                    z = p
+                    rotate(z, True)
+                p = parent[z]
+                color[p], color[g] = "B", "R"
+                rotate(g, False)
+            else:
+                if left[p] == z:
+                    z = p
+                    rotate(z, False)
+                p = parent[z]
+                color[p], color[g] = "B", "R"
+                rotate(g, True)
+        color[root] = "B"
+    return root or 0, left, right, key, color
+
+
+def relabel(root: int, left: list, right: list, *values: list, seed: int = 0):
+    """Random node numbers for a tree on 1..n (inputs often list nodes in any order with any
+    ids): returns (root, left, right, *values) under a random permutation."""
+    n = len(left) - 1
+    perm = list(range(1, n + 1))
+    random.Random(seed).shuffle(perm)
+    new = [0, *perm]  # old id -> new id
+
+    def child(c):
+        return None if c is None else new[c]
+
+    nl: list = [None] * (n + 1)
+    nr: list = [None] * (n + 1)
+    nv = [[None] * (n + 1) for _ in values]
+    for v in range(1, n + 1):
+        nl[new[v]], nr[new[v]] = child(left[v]), child(right[v])
+        for i, vals in enumerate(values):
+            nv[i][new[v]] = vals[v]
+    return (new[root] if root else 0, nl, nr, *nv)
+
+
+# --- geometry -----------------------------------------------------------------------------
+
+
+def distinct_points(
+    n: int, lo: int, hi: int, kind: str = "random", seed: int = 0
+) -> list[tuple[int, int]]:
+    """n distinct integer points with coordinates in [lo, hi]: "random", "grid" (a dense
+    lattice block), "line" (collinear), "circle" (near a circle, rounded), "clusters"."""
+    rng = random.Random(seed)
+    if kind == "grid":
+        side = 1
+        while side * side < n:
+            side += 1
+        pts = [(lo + i // side, lo + i % side) for i in range(n)]
+        if lo + side - 1 > hi:
+            raise ValueError("range too small for the grid")
+        return pts
+    if kind == "line":
+        if hi - lo + 1 < n:
+            raise ValueError("range too small")
+        return [(x, x) for x in rng.sample(range(lo, hi + 1), n)]
+    found: dict[tuple[int, int], None] = {}
+    cx, cy, rad = (lo + hi) / 2, (lo + hi) / 2, (hi - lo) / 2
+    centers = [(rng.randint(lo, hi), rng.randint(lo, hi)) for _ in range(5)]
+    tries = 0
+    while len(found) < n:
+        tries += 1
+        if tries > 100 * n + 1000:
+            raise ValueError("cannot place that many distinct points")
+        if kind == "random":
+            p = (rng.randint(lo, hi), rng.randint(lo, hi))
+        elif kind == "circle":
+            t = rng.random() * 2 * math.pi
+            p = (round(cx + rad * math.cos(t)), round(cy + rad * math.sin(t)))
+        elif kind == "clusters":
+            ox, oy = rng.choice(centers)
+            d = max(3, math.isqrt(n))  # 5 clusters must hold n distinct points
+            p = (
+                min(hi, max(lo, ox + rng.randint(-d, d))),
+                min(hi, max(lo, oy + rng.randint(-d, d))),
+            )
+        else:
+            raise ValueError(f"unknown kind {kind!r}")
+        found[p] = None
+    return list(found)
+
+
+def disjoint_boxes(
+    n: int, sizes: Sequence[int], seed: int = 0
+) -> list[tuple[tuple[int, ...], tuple[int, ...]]]:
+    """n axis-aligned boxes with integer corners in [0, sizes[d]] per dimension that do not
+    intersect (they may touch): a grid of cells, one random sub-box per chosen cell. Returns
+    [(low corner, high corner)], low < high in every coordinate."""
+    rng = random.Random(seed)
+    dims = len(sizes)
+    per = 1
+    while per**dims < n:
+        per += 1
+    if any(s < per for s in sizes):
+        raise ValueError("space too small for that many boxes")
+    cells = []
+    for idx in range(per**dims):
+        c, rest = [], idx
+        for _ in range(dims):
+            c.append(rest % per)
+            rest //= per
+        cells.append(c)
+    out = []
+    for c in rng.sample(cells, n):
+        lo, hi = [], []
+        for d in range(dims):
+            a = c[d] * sizes[d] // per
+            b = (c[d] + 1) * sizes[d] // per
+            x1 = rng.randint(a, b - 1)
+            x2 = rng.randint(x1 + 1, b)
+            lo.append(x1)
+            hi.append(x2)
+        out.append((tuple(lo), tuple(hi)))
+    return out
