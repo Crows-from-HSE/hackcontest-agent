@@ -46,6 +46,10 @@ Requirements:
   token count, integer ranges, string lengths and alphabets, and relations between values
   that the Input section STATES (e.g. "l <= r", "all a_i are distinct", "the graph is a tree",
   "the sum of n over test cases").
+- Check EVERY guarantee of the Input section too ("it is guaranteed that ...": objects do not
+  intersect, all values are distinct, the answer exists, the graph is connected): the official
+  validator rejects inputs that break them. A quadratic check is fine for n up to a few
+  thousand; for larger n sort or use a set.
 - Do NOT derive relations from the story: a floor number above the number of floors, an index
   above a count, an apartment that cannot exist are VALID inputs unless the Input section
   forbids them — the official validator checks only the stated constraints, and such inputs

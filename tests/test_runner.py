@@ -255,7 +255,8 @@ def test_cpp_fallback_adds_common_includes(tmp_path, monkeypatch):
     assert runner.Solution(src).build()
     assert "-include" not in seen[0]
     n = len(runner.CXX_FALLBACK_INCLUDES) + 1
-    assert seen[1][-n:] == [runner.CXX_FALLBACK_STD, *runner.CXX_FALLBACK_INCLUDES]
+    assert seen[1][-n - 2 : -2] == [runner.CXX_FALLBACK_STD, *runner.CXX_FALLBACK_INCLUDES]
+    assert seen[1][-2] == "-include" and seen[1][-1].endswith("hacker_gnu_compat.h")
 
 
 def test_python_solutions_read_numbers_longer_than_4300_digits(tmp_path):
@@ -293,3 +294,18 @@ def test_narrowing_in_braces_compiles_as_on_the_judge(tmp_path):
     sol = Solution(src)
     assert sol.build(), sol.compile_error
     assert sol.run("6\n", 5).stdout.strip() == "5"
+
+
+def test_gnu_bit_width_compiles_as_on_the_judge(tmp_path):
+    """29.11, finals wrong_5-5: libstdc++'s __bit_width, missing in libc++."""
+    from hacker.runner import Solution
+
+    src = tmp_path / "b.cpp"
+    src.write_text(
+        "#include <bits/stdc++.h>\nusing namespace std;\n"
+        "int main() { long long n; cin >> n; cout << __bit_width((unsigned long long)n); }\n",
+        encoding="utf-8",
+    )
+    sol = Solution(src)
+    assert sol.build(), sol.compile_error
+    assert sol.run("5\n", 5).stdout.strip() == "3"

@@ -204,6 +204,33 @@ def detect_lang(path: Path) -> str:
         raise ValueError(f"Unsupported language: {path.suffix}") from None
 
 
+# GNU internals that wrong solutions call and libc++ lacks (29.11, finals wrong_5-5:
+# `__bit_width`, "does not compile locally"). Force-included on the fallback attempt only.
+GNU_COMPAT_HEADER = """#pragma once
+#if defined(__cplusplus) && __cplusplus >= 202002L
+#include <version>
+#if defined(_LIBCPP_VERSION)
+#include <bit>
+#include <type_traits>
+namespace std {
+template <class _Tp>
+constexpr int __bit_width(_Tp __x) noexcept {
+  return static_cast<int>(std::bit_width(static_cast<std::make_unsigned_t<_Tp>>(__x)));
+}
+}  // namespace std
+#endif
+#endif
+"""
+
+
+def _compat_header() -> Path:
+    path = CACHE_DIR / "shim" / "hacker_gnu_compat.h"
+    if not path.exists() or path.read_text(encoding="utf-8") != GNU_COMPAT_HEADER:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(GNU_COMPAT_HEADER, encoding="utf-8")
+    return path
+
+
 def _shim_dir() -> Path:
     d = CACHE_DIR / "shim"
     header = d / "bits" / "stdc++.h"
@@ -462,7 +489,8 @@ class Solution:
             flags = [CXX, *CXXFLAGS]
             if _needs_shim():
                 flags += ["-I", str(_shim_dir())]
-            return self._compile_with_fallback(flags, CXX_FALLBACK_STD, extra=CXX_FALLBACK_INCLUDES)
+            extra = (*CXX_FALLBACK_INCLUDES, "-include", str(_compat_header()))
+            return self._compile_with_fallback(flags, CXX_FALLBACK_STD, extra=extra)
         if self.lang == "c":
             return self._compile_with_fallback([CC, "-O2", "-std=c11"], "-std=gnu11", ("-lm",))
         if self.lang == "java":

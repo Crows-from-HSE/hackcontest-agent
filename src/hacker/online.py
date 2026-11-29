@@ -243,6 +243,17 @@ def _archives(
     return _archives(entries[:mid], limit, prefix) + _archives(entries[mid:], limit, prefix)
 
 
+def invalid_pairs(progress: dict) -> set[str]:
+    """Pairs whose every verdict so far is INVALID_TEST (29.11, finals): each test sent there
+    broke a constraint of the statement, so it teaches the validator, not the checker."""
+    results = progress.get("results") or {}
+    return {
+        pair
+        for pair, v in results.items()
+        if isinstance(v, list) and v and all(str(x).upper() == "INVALID_TEST" for x in v)
+    }
+
+
 def hacked_pairs(progress: dict) -> set[str]:
     """Pairs the judge has credited to the team (`"HACKED"`; otherwise a list of attempts)."""
     results = progress.get("results") or {}
@@ -551,13 +562,24 @@ def run_rounds(
         # checker must accept it too (27.11: a checker that forgot the Alt key press
         # "verified" two false WA on wrong_3-4).
         roots = {task.name: task.root for task in tasks}
+        invalid = invalid_pairs(progress)
         accepted: dict[str, list[tuple[str, Path]]] = defaultdict(list)
+        rejected_inputs: dict[str, list[str]] = defaultdict(list)
         for (pair, _digest), test in sent_tests(run, ledger).items():
             target = next((t for t in targets if t.pair == pair), None)
-            if target is not None and pair not in hacked and target.group in roots:
+            if target is None or pair in hacked or target.group not in roots:
+                continue
+            if pair in invalid:  # an invalid input says nothing about the checker
+                rejected_inputs[target.group].append(test)
+            else:
                 accepted[target.group].append((test, roots[target.group] / target.source_name))
         if hasattr(agent, "analyzer"):
             agent.analyzer.judge_accepted = dict(accepted)
+            agent.analyzer.judge_invalid = dict(rejected_inputs)
+        if invalid:
+            log(
+                f"judge: INVALID_TEST on {', '.join(sorted(invalid))} — validators must reject them"
+            )
         by_source = {(t.group, t.source_name): t for t in targets}
 
         def upload_pair(task: Task, res, hacked=hacked, by_source=by_source) -> None:
