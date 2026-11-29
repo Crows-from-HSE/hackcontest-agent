@@ -1,5 +1,9 @@
 import sys
+from itertools import accumulate
+from operator import xor
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src" / "hacker" / "toolkit"))
 
@@ -33,6 +37,17 @@ def test_ordered_and_small_builders():
     assert ht.ordered([1, 2, 3, 4], "sawtooth") == [1, 4, 2, 3]
     assert len(ht.big_number(5000)) == 5000 and ht.big_number(3)[0] != "0"
     assert ht.path_edges(3) == [(1, 2), (2, 3)] and ht.star_edges(3) == [(1, 2), (1, 3)]
+
+
+def test_gray_xor_steps_visit_distinct_prefixes_in_selected_bits():
+    steps = ht.gray_xor_steps([5, 0, 7], 7)
+    assert steps == [32, 1, 32, 128, 32, 1, 32]
+    assert len(set(accumulate(steps, xor, initial=0))) == 8
+    assert ht.gray_xor_steps([], 0) == []
+    with pytest.raises(ValueError):
+        ht.gray_xor_steps([5, 0, 5], 3)
+    with pytest.raises(ValueError):
+        ht.gray_xor_steps([5, 0], 4)
 
 
 def test_model_programs_can_import_hacktools():

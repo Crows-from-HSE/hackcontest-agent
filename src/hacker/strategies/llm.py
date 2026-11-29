@@ -6,6 +6,7 @@ from hacker import prompts
 from hacker.analysis import run_program
 from hacker.features import detect, hints_text
 from hacker.llm import extract_code
+from hacker.runner import Verdict
 from hacker.strategies.base import Session
 
 MAX_CODE_CHARS = 12_000
@@ -146,7 +147,7 @@ class TimeLimitSearch:
     name = "tl-search"
     uses_llm = True
 
-    def __init__(self, rounds: int = 3, seeds: int = 12):
+    def __init__(self, rounds: int = 4, seeds: int = 12):
         self.rounds = rounds
         self.seeds = seeds
 
@@ -166,14 +167,25 @@ class TimeLimitSearch:
                 return
             answer = s.chat(messages, tag=self.name, sample=r)
             program = extract_code(answer, "python")
-            produced = invalid = errors = 0
-            best, best_ref, invalid_example, best_note = 0.0, 0.0, "", ""
+            produced = invalid = skipped = errors = 0
+            invalid_example = error_example = ""
+            # (wrong time, ref time, seed, input): what the model needs to see to adjust its
+            # construction — one "best time" number was not enough (29.11, finals task 5).
+            timed: list[tuple[float, float | None, int, str]] = []
+            cut: set[int] = set()  # seeds whose run hit the time limit (TL not confirmed)
             if program:
                 gen = Solution.from_code(program, ".py", name="tlgen.py")
                 for seed in range(1, self.seeds + 1):
-                    out = gen.run("", 10.0, args=[str(seed)])
+                    if s.out_of_budget():
+                        return
+                    limit = s.budget.seconds if s.soft_limit is None else s.soft_limit
+                    remaining = limit - s.elapsed()
+                    if remaining <= 0:
+                        return
+                    out = gen.run("", min(10.0, remaining), args=[str(seed)])
                     if not out.ok or not out.stdout.strip():
                         errors += 1
+                        error_example = error_example or (out.stderr or str(out.verdict))[-300:]
                         if errors >= 4 and produced == 0:
                             break
                         continue
@@ -182,33 +194,93 @@ class TimeLimitSearch:
                     if s.found is not None or s.out_of_budget():
                         return
                     if res is None:
+                        skipped += 1
                         continue
                     if res.valid is False:
                         invalid += 1
                         invalid_example = invalid_example or res.reason[:200]
-                    elif res.wrong is not None and res.wrong.time > best:
-                        best = res.wrong.time
-                        best_ref = res.ref.time if res.ref is not None else 0.0
-                        best_note = f", seed {seed}"
+                    elif res.wrong is not None and (
+                        res.wrong.ok or res.wrong.verdict == Verdict.TL
+                    ):
+                        # A run cut at the limit whose TL was not confirmed by the reruns is the
+                        # strongest signal: keep it in the table, marked, not dropped.
+                        ref = res.ref.time if res.ref is not None and res.ref.ok else None
+                        timed.append((res.wrong.time, ref, seed, out.stdout))
+                        if not res.wrong.ok:
+                            cut.add(seed)
             else:
                 s.program_error = "no ```python block"
             messages += [
                 {"role": "assistant", "content": answer},
                 {
                     "role": "user",
-                    "content": prompts.TL_SEARCH_RETRY.format(
-                        seeds=self.seeds,
-                        produced=produced,
-                        invalid=invalid,
-                        invalid_example=invalid_example or "none",
-                        errors=errors,
-                        best=best,
-                        tl=tl,
-                        ref=best_ref,
-                        best_note=best_note,
+                    "content": self._feedback(
+                        tl,
+                        produced,
+                        invalid,
+                        skipped,
+                        errors,
+                        invalid_example,
+                        error_example,
+                        timed,
+                        cut,
                     ),
                 },
             ]
+
+    def _feedback(
+        self,
+        tl,
+        produced,
+        invalid,
+        skipped,
+        errors,
+        invalid_example,
+        error_example,
+        timed,
+        cut=frozenset(),
+    ) -> str:
+        timed = sorted(timed, key=lambda row: row[0], reverse=True)
+        rows: list[str] = []
+        ratios: list[tuple[float, int, str]] = []
+        for w, r, seed, inp in timed:
+            reference = "reference not measured"
+            if r is not None:
+                ratio = w / max(r, 0.01)
+                reference = f"reference {r:.2f} s ({ratio:.1f}×)"
+                ratios.append((ratio, seed, inp))
+            if len(rows) < 5:
+                solution = (
+                    f"solution hit the limit at {w:.2f} s (TL not confirmed on reruns)"
+                    if seed in cut
+                    else f"solution {w:.2f} s"
+                )
+                rows.append(f"- seed {seed}: {len(inp.encode())} bytes, {solution}, {reference}")
+        diagnosis, sample = "", "(no valid input)"
+        if timed:
+            inp = timed[0][3]
+            promising = next((row for row in ratios if row[0] >= 2.0), None)
+            if promising is not None:
+                ratio, seed, inp = promising
+                diagnosis = prompts.TL_SEARCH_CLOSER.format(ratio=ratio, seed=seed)
+            elif ratios:
+                diagnosis = prompts.TL_SEARCH_SAME.format(ratio=max(row[0] for row in ratios))
+            else:
+                diagnosis = prompts.TL_SEARCH_NO_REFERENCE
+            sample = inp[:400] + ("…" if len(inp) > 400 else "")
+        return prompts.TL_SEARCH_RETRY.format(
+            seeds=self.seeds,
+            produced=produced,
+            invalid=invalid,
+            skipped=skipped,
+            invalid_example=invalid_example or "none",
+            errors=errors,
+            error_example=f" (last error: {error_example})" if error_example else "",
+            tl=tl,
+            table="\n".join(rows) or "- none",
+            diagnosis=diagnosis,
+            sample=sample,
+        )
 
 
 class Naive:

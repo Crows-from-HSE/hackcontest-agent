@@ -311,15 +311,34 @@ parameter you are unsure about: sizes and block counts, which bits or values rep
 of equal keys, how far apart the important elements are, and, if the solution uses randomness
 with a fixed seed, reproduce its generator in your program and order the input against it.
 We run seeds 1..{seeds}, time the solution on each valid input and keep the slowest one.
+Vary one structural parameter across comparable sizes, and use other seeds to scale promising
+structures. This lets the timing feedback separate a slow structure from a merely larger input.
 Briefly explain, then one ```python block with the generator."""
 
 TL_SEARCH_RETRY = """Seeds 1..{seeds}: {produced} inputs, {invalid} violated the constraints
-({invalid_example}), {errors} generator runs failed. The slowest valid input took {best:.2f} s
-(time limit {tl:g} s, reference {ref:.2f} s){best_note}.
+({invalid_example}), {skipped} skipped before judging (e.g. duplicates or size limits),
+{errors} generator runs failed{error_example}. Time limit {tl:g} s.
 
-Find what still keeps the solution fast (a pruning check that fires, a branch that is never
-taken, sizes below the maximum) and write a new generator that removes it. Briefly explain,
-then one ```python block."""
+The slowest valid inputs (solution time vs the reference's on the same input):
+{table}
+{diagnosis}
+The input to refine starts with:
+{sample}
+
+Trace the solution's code on THAT input: which check or early exit keeps the work small, which
+loop or recursion never gets deep. Change the construction so that it fails; keep every other
+parameter that already helped, and vary the uncertain ones over the seeds. Briefly explain, then
+one ```python block with the new generator."""
+
+TL_SEARCH_SAME = """On seeds with measured reference times, the solution was at most {ratio:.1f}×
+slower. Check which pruning guard or cheap branch could explain this before increasing size."""
+
+TL_SEARCH_CLOSER = """The solution is {ratio:.1f}× slower than the reference on seed {seed}.
+Compare its elapsed time to the limit and push the same structure further (larger repeated
+part, deeper nesting, or larger size) before changing the construction."""
+
+TL_SEARCH_NO_REFERENCE = """No successful reference timing was available. Compare the measured
+solution times to the limit, and use the slowest seed to identify the expensive code path."""
 
 DIFF_GEN_RETRY = """Your generator produced {produced} inputs ({invalid} violated the constraints,
 {errors} generator runs failed) and program B agreed with program A on every valid one{example}.
@@ -332,6 +351,8 @@ different difference, and write a new generator. Briefly explain, then one ```py
 TOOLKIT = """
 
 Your program may `import hacktools as ht` (always available) for big or structured inputs:
+- ht.gray_xor_steps(bit_positions, steps): single-bit changes with distinct prefix XORs.
+  Useful for controlling parity or preventing early exits caused by repeated masked prefixes.
 - ht.fill_to_size(limit_bytes, make_line, header_reserve=32, max_lines=None) -> list[str]:
   as many lines make_line(i) as fit into a byte limit. Use when the statement limits the input
   SIZE (e.g. "at most 1 MB") or the number of items: the slowest test usually has the most

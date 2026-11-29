@@ -1152,6 +1152,24 @@ def test_tl_attack_gets_feedback_and_tries_again(tmp_path):
     assert "The goal is time" in s.llm.prompts[1][-1]["content"]
 
 
+def test_tl_search_reports_skipped_seeds_and_unmeasured_reference(tmp_path):
+    from hacker.strategies.llm import TimeLimitSearch
+
+    s = _ref_session(tmp_path, "print(input())\n", time_limit=2.0)
+    s.ctx.oracle = None
+    s.ctx.oracle_is_reference = False
+    s.llm = FakeLLM(["```python\nprint(7)\n```", "```python\nprint(8)\n```"])
+
+    TimeLimitSearch(rounds=2, seeds=3).run(s)
+
+    feedback = s.llm.prompts[1][-1]["content"]
+    assert "2 skipped before judging" in feedback
+    timing = next(line for line in feedback.splitlines() if line.startswith("- seed 1:"))
+    assert "reference not measured" in timing
+    assert "×" not in timing
+    assert "No successful reference timing" in feedback
+
+
 def test_feedback_shows_why_the_test_program_failed(tmp_path):
     from hacker.strategies.llm import _try_program
 
