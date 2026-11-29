@@ -1295,3 +1295,28 @@ def test_ref_values_finds_a_value_only_the_reference_computes(tmp_path):
     assert s.found is not None and s.found.reason == "WA"
     assert int(s.found_test) == 3 ** int(round(math.log(int(s.found_test), 3)))
     assert int(s.found_test) >= 3**20
+
+
+def test_float_output_with_a_non_unique_part_gets_a_checker(tmp_path):
+    """29.11, finals task 2: a radius with tolerance AND one of many colorings."""
+    from hacker.analysis import Analyzer, TaskContext
+
+    spec = json.dumps(
+        {
+            "input_format": "n points",
+            "constraints": [],
+            "answer_unique": False,
+            "float_output": True,
+        }
+    )
+    d = tmp_path / "radio"
+    d.mkdir()
+    (d / "statement.md").write_text(
+        "Print the radius and a coloring. Абсолютная погрешность не должна превышать 1e-6.\n",
+        encoding="utf-8",
+    )
+    task = Task.load(d)
+    for out, unique in (("0.707106781186548\n1 2 2 1\n", False), ("0.5\n", True)):
+        ctx = TaskContext(task=task, workdir=tmp_path, samples=[("4\n", out)])
+        Analyzer(FakeLLM(lambda m: spec)).build_spec(ctx)
+        assert ctx.answer_unique is unique  # False → build_checker writes a checker

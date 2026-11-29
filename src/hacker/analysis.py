@@ -399,9 +399,19 @@ class Analyzer:
                 unique = True
                 ctx.notes.append("statement allows one answer only: outputs compared exactly")
         ctx.answer_unique = bool(unique)
-        if spec.get("float_output"):
+        reals_only = bool(ctx.samples) and all(
+            re.fullmatch(r"-?\d*\.\d+(?:[eE][-+]?\d+)?|-?\d+[eE][-+]?\d+", tok)
+            for _, out in ctx.samples
+            for tok in out.split()
+        )
+        if spec.get("float_output") and (unique or reals_only):
+            # A tolerance checker makes the comparison meaningful — only when the rest of the
+            # answer is unique. 29.11, finals task 2: a radius AND one of many colorings; the
+            # tolerance checker compared colorings token by token and 5 of 5 sample "WA" were
+            # correct answers. Not unique: build_checker writes a checker instead. Outputs of
+            # real numbers only: the model's "not unique" is about precision (as before).
             ctx.checker = float_checker(1e-6)
-            ctx.answer_unique = True  # tolerance checker makes the comparison meaningful
+            ctx.answer_unique = True
 
     def build_validator(self, ctx: TaskContext, attempts: int = 4) -> None:
         """Hard requirement: accept every sample. Strictness (rejecting garbage) is soft."""
