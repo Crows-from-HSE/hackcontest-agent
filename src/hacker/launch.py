@@ -67,15 +67,43 @@ def mode_args(name: str, args, workdir: Path) -> list[str]:
     ]
 
 
-def _pump(proc: subprocess.Popen, prefix: str, log_file: Path, ready: threading.Event) -> None:
+def _pump(
+    proc: subprocess.Popen, prefix: str, log_file: Path, ready: threading.Event, board=None
+) -> None:
     with log_file.open("w", encoding="utf-8") as log:
         for line in proc.stdout:  # type: ignore[union-attr]
             log.write(line)
             log.flush()
-            print(f"[{prefix}] {line}", end="", flush=True)
+            if board is None:
+                print(f"[{prefix}] {line}", end="", flush=True)
+            else:
+                board.feed(prefix, line)
             if "=== round 1" in line:
                 ready.set()
     ready.set()  # the process ended: do not keep the other one waiting
+
+
+def _console():
+    try:
+        from rich.console import Console
+    except ImportError:  # rich is optional: plain output
+        return None
+    return Console()
+
+
+def _poll_judge(board, stop: threading.Event) -> None:
+    """The judge's verdicts on the board every 15 s (the same key as the processes)."""
+    from hacker.contest_api import ContestAPI, ContestError
+
+    try:
+        api = ContestAPI.from_env()
+    except ContestError:
+        return
+    while not stop.wait(15.0):
+        try:
+            board.judge(api.progress().get("results") or {})
+        except (ContestError, OSError, ValueError):
+            continue
 
 
 def run_parallel(args) -> int:
@@ -89,35 +117,53 @@ def run_parallel(args) -> int:
     modes = ("free",) if args.no_llm_mode else ("free", "llm")
     procs: list[subprocess.Popen] = []
     threads = []
-    for i, name in enumerate(modes):
-        cmd = [sys.executable, "-m", "hacker.cli", *mode_args(name, args, workdir)]
-        mode_env = dict(env)
-        # The judge's model allows ~2 generations per key at once (measured 29.11): the free
-        # process needs the model only for the task analysis, the LLM process gets the rest.
-        mode_env.setdefault("LLM_MAX_CONCURRENCY", "1" if name == "free" else "2")
-        proc = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=mode_env
-        )
-        procs.append(proc)
-        ready = threading.Event()
-        t = threading.Thread(
-            target=_pump, args=(proc, name, logs / f"{name}.log", ready), daemon=True
-        )
-        t.start()
-        threads.append(t)
-        if i + 1 < len(modes):
-            ready.wait(timeout=180)  # tasks downloaded (or the first process gave up)
+    from hacker.ui import Board, print_banner
+
+    console = _console()
+    print_banner(console)
+    board = live = None
+    stop = threading.Event()
+    if getattr(args, "pretty", False) and console is not None:
+        from rich.live import Live
+
+        board = Board(limit=args.time_limit * 60)
+        live = Live(get_renderable=board.render, console=console, refresh_per_second=4)
+        live.start()
+        threading.Thread(target=_poll_judge, args=(board, stop), daemon=True).start()
     limit = args.time_limit * 60
     codes = []
-    for proc in procs:
-        left = limit - (time.monotonic() - started) - 5
-        try:
-            codes.append(proc.wait(timeout=max(1.0, left)))
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            codes.append(0)  # stopped at the limit: what it found is already uploaded
-    for t in threads:
-        t.join(timeout=5)
+    try:
+        for i, name in enumerate(modes):
+            cmd = [sys.executable, "-m", "hacker.cli", *mode_args(name, args, workdir)]
+            mode_env = dict(env)
+            # The judge's model allows ~2 generations per key at once (measured 29.11): the free
+            # process needs the model only for the task analysis, the LLM process gets the rest.
+            mode_env.setdefault("LLM_MAX_CONCURRENCY", "1" if name == "free" else "2")
+            proc = subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=mode_env
+            )
+            procs.append(proc)
+            ready = threading.Event()
+            t = threading.Thread(
+                target=_pump, args=(proc, name, logs / f"{name}.log", ready, board), daemon=True
+            )
+            t.start()
+            threads.append(t)
+            if i + 1 < len(modes):
+                ready.wait(timeout=180)  # tasks downloaded (or the first process gave up)
+        for proc in procs:
+            left = limit - (time.monotonic() - started) - 5
+            try:
+                codes.append(proc.wait(timeout=max(1.0, left)))
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                codes.append(0)  # stopped at the limit: what it found is already uploaded
+        for t in threads:
+            t.join(timeout=5)
+    finally:
+        stop.set()
+        if live is not None:
+            live.stop()
     for name, code in zip(modes, codes, strict=True):
         if code:
             print(f"hacker run: the {name} process failed (exit {code}), see {logs}/{name}.log")

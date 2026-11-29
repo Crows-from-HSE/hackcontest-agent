@@ -43,6 +43,7 @@ hacker check tasks/example/test.txt --reference tasks/example/ref.py \
 ```bash
 hacker run --client client.py                         # все задачи, не дольше 30 минут
 hacker run --client client.py --only 3 --time-limit 6 # одна задача, не дольше 6 минут
+hacker run --client client.py --pretty                # с живой панелью: пары, вердикты судьи, время
 ```
 
 Два процесса — бесплатные стратегии и стратегии с моделью — работают параллельно над всеми

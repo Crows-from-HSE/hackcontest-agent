@@ -626,6 +626,12 @@ def main(argv: list[str] | None = None) -> None:
     rn.add_argument("--task-parallel", type=int, default=0, help="tasks at once (default: auto)")
     rn.add_argument("--no-llm-mode", action="store_true", help="only the free-strategy process")
     rn.add_argument(
+        "--pretty",
+        action="store_true",
+        help="a live board (tasks, pairs, judge verdicts, time left) instead of the log lines; "
+        "needs `rich` (pip install rich), the logs are written either way",
+    )
+    rn.add_argument(
         "--rehearsal",
         action="store_true",
         help="dry run on every pair, nothing uploaded (one round: no verdicts without uploads)",

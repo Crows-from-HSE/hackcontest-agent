@@ -42,11 +42,17 @@ hacker run --client client.py                            # все задачи; 
 hacker run --client client.py --only 3 --time-limit 6    # одна задача; не дольше 6 минут
 hacker run --client client.py --only 1,2,5               # несколько задач
 hacker run --client client.py --only 3-1,3-4             # отдельные решения (пары)
+hacker run --client client.py --pretty                   # то же, с живой панелью вместо строк лога
 ```
+
+При старте печатается логотип команды. С `--pretty` вместо строк лога видна панель: время из лимита,
+каждая пара со своим значком (`✗` не найдено, `?` догадка, `✓` найдено, `↑` отправлено, `!` судья
+отклонил тест, `★` засчитано судьёй), вердикты судьи раз в 15 с и последние события. Логи пишутся
+в файлы в обоих случаях. Если вывод идёт не в терминал (например, в файл), запускайте без `--pretty`.
 
 `client.py` в корне репозитория — копия клиента организаторов. Если у вас своя версия, укажите
 путь к ней: `--client /path/to/client.py`. Без установки пакета:
-`pip install openai python-dotenv && PYTHONPATH=src python3 -m hacker.cli run --client client.py`.
+`pip install openai python-dotenv rich && PYTHONPATH=src python3 -m hacker.cli run --client client.py`.
 
 ### 4. Что происходит и где результат
 
@@ -157,6 +163,7 @@ src/hacker/          код агента
   evaluate.py        офлайн-метрика и отчёты
   datasets.py        сборка офлайн-набора из CodeContests
   awake.py           не даёт системе уснуть во время прогона
+  launch.py, ui.py   hacker run: два процесса параллельно, логотип и живая панель (--pretty)
   cli.py             команды запуска, оценки, проверки, импорта и упаковки
 tasks/               локальные задачи для отладки (условие, эталон, неверные решения)
 experiments/         журнал экспериментов и результаты
