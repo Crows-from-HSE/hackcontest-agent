@@ -49,6 +49,9 @@ def mode_args(name: str, args, workdir: Path) -> list[str]:
     if getattr(args, "rehearsal", False):
         common += ["--dry-run", "--fresh"]
     if name == "free":
+        # One test per pair: guesses are left to the LLM process, which sends them last.
+        if not getattr(args, "no_llm_mode", False):
+            common += ["--verified-only"]
         return [*common, "--strategies", FREE, "--next-strategies", FREE, "--rounds", "3"]
     return [
         *common,

@@ -173,6 +173,7 @@ def test_hacker_run_starts_both_modes_within_the_limit(tmp_path, monkeypatch):
         assert cmd[cmd.index("--only") + 1] == "3,5-1"
         assert "--dry-run" not in cmd
     assert free[free.index("--strategies") + 1] == FREE
+    assert "--verified-only" in free and "--verified-only" not in llm  # guesses: LLM, last
     assert llm[llm.index("--strategies") + 1] == LLM
 
     seen = []
