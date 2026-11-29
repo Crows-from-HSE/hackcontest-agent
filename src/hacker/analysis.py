@@ -480,11 +480,14 @@ class Analyzer:
     def build_checker(self, ctx: TaskContext, attempts: int = 4) -> None:
         """Only for problems with several correct outputs: without a checker a mismatch is no
         proof of WA. Hard requirement: accepts each sample output against itself."""
-        if ctx.answer_unique:
-            return
+        # A human checker.py wins even when the spec judged the answer unique: 29.11, task 2
+        # (finals) had a float power plus any valid 2-coloring, and float_checker compared the
+        # colors token by token, so every wrong solution "failed" the samples.
         if ctx.task.checker is not None:
             ctx.checker = SafeChecker(ExternalChecker(Solution(ctx.task.checker, name="checker")))
             ctx.answer_unique = True
+            return
+        if ctx.answer_unique:
             return
         if not ctx.samples:
             ctx.notes.append("answer not unique, no samples to verify a checker")

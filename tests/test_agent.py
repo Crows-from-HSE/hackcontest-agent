@@ -1144,6 +1144,10 @@ def test_tl_attack_gets_feedback_and_tries_again(tmp_path):
     s.budget.llm_calls = 3
     TimeLimit(rounds=2).run(s)
     assert len(s.llm.prompts) == 2
+    instruction = next(m["content"] for m in s.llm.prompts[0] if m["role"] == "user")
+    assert "pruning guard" in instruction
+    assert "fixed-seed" in instruction
+    assert "ignored bits" in instruction
     assert "violates the constraints" in s.llm.prompts[1][-1]["content"]
     assert "The goal is time" in s.llm.prompts[1][-1]["content"]
 

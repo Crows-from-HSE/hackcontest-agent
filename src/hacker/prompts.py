@@ -207,7 +207,11 @@ SOLUTION ({lang}):
 
 Analyse its time complexity and which input structure makes it do the most work (maximum n,
 specific value patterns, sorted/anti-sorted order, star/line graphs, many equal keys, anti-hash
-values). When the input size in bytes is limited, compare two shapes: the longest items and the
+values). If a pruning guard skips work, trace why the proposed pattern keeps it false across
+many iterations or recursive calls. Check the actual pivot order when ties use fixed-seed
+randomness. If a trie query explores both children at ignored bits, construct diverse prefixes
+that keep both branches eligible before the next decisive bit.
+When the input size in bytes is limited, compare two shapes: the longest items and the
 MOST items (the shortest valid lines repeated up to the limit) — per-item overhead often
 dominates, especially in Python. Write a Python 3 program that PRINTS that input; it must use the
 maximum sizes allowed and satisfy all constraints. Briefly explain, then one ```python block."""
@@ -298,6 +302,24 @@ PROGRAM B (wrong, {lang}):
    cases. Every input must satisfy ALL constraints. Small inputs matter: program A is slow.
 
 Briefly explain, then one ```python block with the generator."""
+
+TL_SEARCH = """
+
+Do NOT print one input. Write a GENERATOR: `python3 gen.py <seed>` prints one valid input, and
+each seed must give a different VARIANT of the slow structure. Use the seed to vary every
+parameter you are unsure about: sizes and block counts, which bits or values repeat, the order
+of equal keys, how far apart the important elements are, and, if the solution uses randomness
+with a fixed seed, reproduce its generator in your program and order the input against it.
+We run seeds 1..{seeds}, time the solution on each valid input and keep the slowest one.
+Briefly explain, then one ```python block with the generator."""
+
+TL_SEARCH_RETRY = """Seeds 1..{seeds}: {produced} inputs, {invalid} violated the constraints
+({invalid_example}), {errors} generator runs failed. The slowest valid input took {best:.2f} s
+(time limit {tl:g} s, reference {ref:.2f} s){best_note}.
+
+Find what still keeps the solution fast (a pruning check that fires, a branch that is never
+taken, sizes below the maximum) and write a new generator that removes it. Briefly explain,
+then one ```python block."""
 
 DIFF_GEN_RETRY = """Your generator produced {produced} inputs ({invalid} violated the constraints,
 {errors} generator runs failed) and program B agreed with program A on every valid one{example}.

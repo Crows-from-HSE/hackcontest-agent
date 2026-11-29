@@ -131,12 +131,50 @@ class MaxStress:
         if s.ctx.generator is None:
             return
         for seed in range(1, self.seeds + 1):
-            s.check(s.ctx.generate(1000 + seed, "max"), self.name)
-            if s.out_of_budget():
+            test = s.ctx.generate(1000 + seed, "max")
+            s.check(test, self.name)
+            if s.found is not None or s.out_of_budget():
                 return
+            # The same maximum input with every long array reshaped: random max arrays
+            # almost never hit the worst case of recursion on the maximum, quicksort pivots
+            # or two pointers (29.11, finals task 5). The validator filters invalid shapes.
+            for shape, variant in array_shapes(test):
+                s.check(variant, f"{self.name}:{shape}")
+                if s.found is not None or s.out_of_budget():
+                    return
 
 
 _INT = re.compile(r"-?\d+")
+ARRAY_MIN_LEN = 8
+
+
+def array_shapes(test: str | None) -> list[tuple[str, str]]:
+    """(shape, input): every line of at least ARRAY_MIN_LEN integers sorted ascending,
+    descending, or set to its maximum; the other lines are kept. Task-agnostic."""
+    if not test:
+        return []
+    lines = test.rstrip("\n").split("\n")
+    arrays = []
+    for i, line in enumerate(lines):
+        toks = line.split()
+        if len(toks) >= ARRAY_MIN_LEN and all(_INT.fullmatch(t) for t in toks):
+            arrays.append(i)
+    if not arrays:
+        return []
+    out = []
+    for shape in ("sorted", "sorted-desc", "equal"):
+        new = list(lines)
+        for i in arrays:
+            vals = [int(t) for t in lines[i].split()]
+            if shape == "sorted":
+                vals.sort()
+            elif shape == "sorted-desc":
+                vals.sort(reverse=True)
+            else:
+                vals = [max(vals)] * len(vals)
+            new[i] = " ".join(map(str, vals))
+        out.append((shape, "\n".join(new) + "\n"))
+    return out
 _MAGNITUDE = re.compile(r"10\s*\^\s*\{?\s*(\d+)\s*\}?|(\d+)\s*[⋅·*]\s*10\s*\^\s*\{?\s*(\d+)")
 
 
