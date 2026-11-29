@@ -314,12 +314,26 @@ We run seeds 1..{seeds}, time the solution on each valid input and keep the slow
 Briefly explain, then one ```python block with the generator."""
 
 TL_SEARCH_RETRY = """Seeds 1..{seeds}: {produced} inputs, {invalid} violated the constraints
-({invalid_example}), {errors} generator runs failed. The slowest valid input took {best:.2f} s
-(time limit {tl:g} s, reference {ref:.2f} s){best_note}.
+({invalid_example}), {errors} generator runs failed{error_example}. Time limit {tl:g} s.
 
-Find what still keeps the solution fast (a pruning check that fires, a branch that is never
-taken, sizes below the maximum) and write a new generator that removes it. Briefly explain,
-then one ```python block."""
+The slowest valid inputs (solution time vs the reference's on the same input):
+{table}
+{diagnosis}
+The slowest input starts with:
+{sample}
+
+Trace the solution's code on THAT input: which check or early exit keeps the work small, which
+loop or recursion never gets deep. Change the construction so that it fails; keep every other
+parameter that already helped, and vary the uncertain ones over the seeds. Briefly explain, then
+one ```python block with the new generator."""
+
+TL_SEARCH_SAME = """The solution runs about as fast as the reference ({ratio:.1f}× at most): your
+construction does not reach its slow path at all — some pruning, early exit or cheap branch still
+fires on every input. Find that condition in the code first."""
+
+TL_SEARCH_CLOSER = """The solution is already {ratio:.1f}× slower than the reference on seed {seed}:
+you are close. Push the same structure further (larger repeated part, deeper nesting, the
+maximum size) rather than starting over."""
 
 DIFF_GEN_RETRY = """Your generator produced {produced} inputs ({invalid} violated the constraints,
 {errors} generator runs failed) and program B agreed with program A on every valid one{example}.

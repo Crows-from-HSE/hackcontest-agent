@@ -146,7 +146,7 @@ class TimeLimitSearch:
     name = "tl-search"
     uses_llm = True
 
-    def __init__(self, rounds: int = 3, seeds: int = 12):
+    def __init__(self, rounds: int = 4, seeds: int = 12):
         self.rounds = rounds
         self.seeds = seeds
 
@@ -167,13 +167,17 @@ class TimeLimitSearch:
             answer = s.chat(messages, tag=self.name, sample=r)
             program = extract_code(answer, "python")
             produced = invalid = errors = 0
-            best, best_ref, invalid_example, best_note = 0.0, 0.0, "", ""
+            invalid_example = error_example = ""
+            # (wrong time, ref time, seed, input): what the model needs to see to adjust its
+            # construction — one "best time" number was not enough (29.11, finals task 5).
+            timed: list[tuple[float, float, int, str]] = []
             if program:
                 gen = Solution.from_code(program, ".py", name="tlgen.py")
                 for seed in range(1, self.seeds + 1):
                     out = gen.run("", 10.0, args=[str(seed)])
                     if not out.ok or not out.stdout.strip():
                         errors += 1
+                        error_example = error_example or (out.stderr or str(out.verdict))[-300:]
                         if errors >= 4 and produced == 0:
                             break
                         continue
@@ -186,29 +190,46 @@ class TimeLimitSearch:
                     if res.valid is False:
                         invalid += 1
                         invalid_example = invalid_example or res.reason[:200]
-                    elif res.wrong is not None and res.wrong.time > best:
-                        best = res.wrong.time
-                        best_ref = res.ref.time if res.ref is not None else 0.0
-                        best_note = f", seed {seed}"
+                    elif res.wrong is not None:
+                        ref = res.ref.time if res.ref is not None else 0.0
+                        timed.append((res.wrong.time, ref, seed, out.stdout))
             else:
                 s.program_error = "no ```python block"
             messages += [
                 {"role": "assistant", "content": answer},
-                {
-                    "role": "user",
-                    "content": prompts.TL_SEARCH_RETRY.format(
-                        seeds=self.seeds,
-                        produced=produced,
-                        invalid=invalid,
-                        invalid_example=invalid_example or "none",
-                        errors=errors,
-                        best=best,
-                        tl=tl,
-                        ref=best_ref,
-                        best_note=best_note,
-                    ),
-                },
+                {"role": "user", "content": self._feedback(tl, produced, invalid, errors,
+                                                           invalid_example, error_example,
+                                                           timed)},
             ]
+
+    def _feedback(self, tl, produced, invalid, errors, invalid_example, error_example, timed):
+        timed = sorted(timed, reverse=True)
+        rows = [
+            f"- seed {seed}: {len(inp.encode())} bytes, solution {w:.2f} s, reference {r:.2f} s"
+            f" ({w / max(r, 0.01):.1f}×)"
+            for w, r, seed, inp in timed[:5]
+        ]
+        diagnosis, sample = "", "(no valid input)"
+        if timed:
+            w, r, seed, inp = timed[0]
+            ratio = max(x[0] / max(x[1], 0.01) for x in timed)
+            if ratio < 2.0:
+                diagnosis = prompts.TL_SEARCH_SAME.format(ratio=ratio)
+            else:
+                diagnosis = prompts.TL_SEARCH_CLOSER.format(ratio=w / max(r, 0.01), seed=seed)
+            sample = inp[:400] + ("…" if len(inp) > 400 else "")
+        return prompts.TL_SEARCH_RETRY.format(
+            seeds=self.seeds,
+            produced=produced,
+            invalid=invalid,
+            invalid_example=invalid_example or "none",
+            errors=errors,
+            error_example=f" (last error: {error_example})" if error_example else "",
+            tl=tl,
+            table="\n".join(rows) or "- none",
+            diagnosis=diagnosis,
+            sample=sample,
+        )
 
 
 class Naive:
