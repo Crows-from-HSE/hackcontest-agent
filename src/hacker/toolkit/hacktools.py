@@ -440,3 +440,41 @@ def equal_runs(n: int, values: Sequence[int], run: int) -> list[int]:
     """Runs of `run` equal elements cycling through `values` (ties of the maximum,
     equal keys, many equal neighbours)."""
     return [values[(i // run) % len(values)] for i in range(n)]
+
+
+def break_bst_globally(root: int, left: list, right: list, key: list, seed: int = 0) -> list:
+    """A copy of `key` (a valid binary search tree) where ONE node violates the bound of an
+    ancestor above its parent, while every node still compares correctly with its parent and
+    children. Beats checks that compare a node only with its direct children."""
+    rng = random.Random(seed)
+    parent = [0] * len(left)
+    for v in range(1, len(left)):
+        for c in (left[v], right[v]):
+            if c is not None:
+                parent[c] = v
+    candidates = []
+    for v in range(1, len(left)):
+        p = parent[v]
+        g = parent[p] if p else 0
+        if not g or v == root:
+            continue
+        kids = [c for c in (left[v], right[v]) if c is not None]
+        # v in the right subtree of p, p in the left subtree of g: v must stay below key[g].
+        if right[p] == v and left[g] == p:
+            lo = max([key[p]] + [key[c] for c in kids if c == left[v]])
+            hi = min([key[c] for c in kids if c == right[v]], default=None)
+            new = key[g] + 1
+            if new > lo and (hi is None or new < hi):
+                candidates.append((v, new))
+        if left[p] == v and right[g] == p:
+            hi = min([key[p]] + [key[c] for c in kids if c == right[v]])
+            lo = max([key[c] for c in kids if c == left[v]], default=None)
+            new = key[g] - 1
+            if new < hi and (lo is None or new > lo):
+                candidates.append((v, new))
+    if not candidates:
+        raise ValueError("no node can break an ancestor bound locally: use a deeper tree")
+    v, new = rng.choice(candidates)
+    out = list(key)
+    out[v] = new
+    return out

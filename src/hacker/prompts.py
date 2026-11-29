@@ -336,6 +336,9 @@ Your program may `import hacktools as ht` (always available) for big or structur
 - ht.red_black_tree(n, seed=0, keys=None) -> (root, left, right, key, color): a VALID
   red-black tree (color "R"/"B"); break ONE property on purpose for an invalid one.
 - ht.relabel(root, left, right, *values, seed=0): random node ids, same tree.
+- ht.break_bst_globally(root, left, right, key, seed=0) -> key: ONE node breaks the bound of
+  an ancestor (not of its parent) — the tree is no longer a search tree, yet every
+  parent/child pair is still ordered. Beats code that checks only node vs. its children.
 - ht.distinct_points(n, lo, hi, kind="random"|"grid"|"line"|"circle"|"clusters", seed=0).
 - ht.spaced(n, items, gap, fill=0, start=0): items placed `gap` apart in a fill array (beats
   a window limit `i + K`: gap > K). ht.periodic(n, pattern): a repeated pattern (the same
