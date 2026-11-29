@@ -531,16 +531,31 @@ def run_rounds(
     verified_only: bool = False,
     verdict_timeout: float = 1200.0,
     log: Callable[[str], None] = print,
+    timebox=None,
+    fresh: bool = False,
 ) -> None:
     """Solve and upload in rounds; each round attacks only the pairs the judge has not
-    credited yet, and uploads a task's tests as soon as the task is finished."""
+    credited yet, and uploads a task's tests as soon as the task is finished.
+
+    `agent_for_round(rnd, waves)`: `waves` = how many groups of `task_parallel` tasks the
+    round runs one after another (a time-limited run splits its time by it). `timebox`
+    (hacker.timebox.Timebox): no round starts without enough time left, the verdict wait and
+    the start of new tasks are cut to it."""
     ledger = Ledger(run / "submitted.json")
     submitter = Submitter(api, limits, run, ledger, dry_run, log)
     by_group: dict[str, list[Target]] = defaultdict(list)
     for target in targets:
         by_group[target.group].append(target)
     for rnd in range(1, rounds + 1):
-        progress = api.progress() if rnd == 1 else wait_verdicts(api, verdict_timeout, log)
+        if timebox is not None and rnd > 1 and not timebox.can_start_round():
+            log(f"time limit: {max(0.0, timebox.left()):.0f} s left, no round {rnd}")
+            return
+        wait = verdict_timeout
+        if timebox is not None:
+            wait = max(0.0, min(verdict_timeout, timebox.left() - 120.0))
+        progress = api.progress() if rnd == 1 else wait_verdicts(api, wait, log)
+        if fresh:  # rehearsal (dry run): every pair as if nothing were hacked yet
+            progress = {"results": {}}
         hacked = hacked_pairs(progress)
         todo = {
             group: {t.source_name for t in ts if t.pair not in hacked}
@@ -552,11 +567,13 @@ def run_rounds(
         if not todo:
             log("all pairs are hacked")
             return
-        agent = agent_for_round(rnd)
+        from hacker.timebox import waves as _waves
+
+        agent = agent_for_round(rnd, _waves(len(todo), task_parallel))
         agent.rejected = {
             f"{t.group}/{t.source_name}": ledger.digests(t.pair)
             for t in targets
-            if t.pair not in hacked and ledger.digests(t.pair)
+            if t.pair not in hacked and ledger.digests(t.pair) and not fresh
         }
         # Sent and not credited: the judge accepted the wrong output there, so a generated
         # checker must accept it too (27.11: a checker that forgot the Alt key press
@@ -624,13 +641,17 @@ def run_rounds(
             ):
                 submitter.upload(item)
 
+        start_until = deadline
+        if timebox is not None:  # a task started later could not finish in time
+            room = max(0.0, timebox.left() - 90.0)
+            start_until = room if start_until is None else min(start_until, room)
         summary = solve_all(
             agent,
             [task for task in tasks if task.name in todo],
             answers,
             task_parallel=task_parallel,
             resume=resume,
-            deadline=deadline,
+            deadline=start_until,
             log=log,
             only=todo,
             on_done=upload_task,

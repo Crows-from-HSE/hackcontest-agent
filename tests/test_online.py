@@ -300,7 +300,7 @@ def test_rounds_attack_only_unhacked_pairs_and_skip_rejected_tests(tmp_path):
         targets,
         limits,
         tmp_path,
-        lambda rnd: Agent(),
+        lambda rnd, waves=1: Agent(),
         rounds=2,
         verdict_timeout=0,
         log=lambda *_: None,
@@ -412,7 +412,7 @@ def test_a_found_test_is_uploaded_at_once_not_after_the_task(tmp_path):
         targets,
         UploadLimits.from_api(LIMITS),
         tmp_path,
-        lambda rnd: Agent(),
+        lambda rnd, waves=1: Agent(),
         rounds=1,
         log=lambda *_: None,
     )
@@ -456,3 +456,30 @@ def test_invalid_test_verdicts_are_told_apart():
     }
     assert invalid_pairs(progress) == {"4-1", "4-2"}
     assert hacked_pairs(progress) == {"1-1"}
+
+
+def test_submit_through_the_organizers_client(tmp_path):
+    """Closed testing: submissions go through client.py (`submit FILE --key KEY`, JSON)."""
+    import pytest
+
+    from hacker.contest_api import ContestAPI, ContestError
+
+    fake = tmp_path / "client.py"
+    fake.write_text(
+        "import json, sys, pathlib\n"
+        "args = sys.argv[1:]\n"
+        "f = pathlib.Path(args[args.index('submit') + 1])\n"
+        "if f.name == 'busy.zip':\n"
+        "    print(json.dumps({'error': {'code': 'RATE_LIMITED'}})); sys.exit(1)\n"
+        "print(json.dumps({'submission_id': 'abc', 'state': 'PENDING', 'name': f.name,\n"
+        "                  'size': f.stat().st_size, 'key': args[args.index('--key') + 1]}))\n",
+        encoding="utf-8",
+    )
+    api = ContestAPI("https://judge.example", "hc_team")
+    api.client = str(fake)
+    res = api.submit("tests-1.zip", b"PK\x05\x06" + b"\0" * 18, "key-1")
+    assert res["submission_id"] == "abc" and res["name"] == "tests-1.zip"
+    assert res["size"] == 22 and res["key"] == "key-1"
+    with pytest.raises(ContestError) as err:
+        api.submit("busy.zip", b"x", "key-2")
+    assert err.value.status == 429
