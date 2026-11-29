@@ -6,6 +6,7 @@ from hacker import prompts
 from hacker.analysis import run_program
 from hacker.features import detect, hints_text
 from hacker.llm import extract_code
+from hacker.runner import Verdict
 from hacker.strategies.base import Session
 
 MAX_CODE_CHARS = 12_000
@@ -171,6 +172,7 @@ class TimeLimitSearch:
             # (wrong time, ref time, seed, input): what the model needs to see to adjust its
             # construction — one "best time" number was not enough (29.11, finals task 5).
             timed: list[tuple[float, float | None, int, str]] = []
+            cut: set[int] = set()  # seeds whose run hit the time limit (TL not confirmed)
             if program:
                 gen = Solution.from_code(program, ".py", name="tlgen.py")
                 for seed in range(1, self.seeds + 1):
@@ -197,9 +199,15 @@ class TimeLimitSearch:
                     if res.valid is False:
                         invalid += 1
                         invalid_example = invalid_example or res.reason[:200]
-                    elif res.wrong is not None and res.wrong.ok:
+                    elif res.wrong is not None and (
+                        res.wrong.ok or res.wrong.verdict == Verdict.TL
+                    ):
+                        # A run cut at the limit whose TL was not confirmed by the reruns is the
+                        # strongest signal: keep it in the table, marked, not dropped.
                         ref = res.ref.time if res.ref is not None and res.ref.ok else None
                         timed.append((res.wrong.time, ref, seed, out.stdout))
+                        if not res.wrong.ok:
+                            cut.add(seed)
             else:
                 s.program_error = "no ```python block"
             messages += [
@@ -215,12 +223,22 @@ class TimeLimitSearch:
                         invalid_example,
                         error_example,
                         timed,
+                        cut,
                     ),
                 },
             ]
 
     def _feedback(
-        self, tl, produced, invalid, skipped, errors, invalid_example, error_example, timed
+        self,
+        tl,
+        produced,
+        invalid,
+        skipped,
+        errors,
+        invalid_example,
+        error_example,
+        timed,
+        cut=frozenset(),
     ) -> str:
         timed = sorted(timed, key=lambda row: row[0], reverse=True)
         rows: list[str] = []
@@ -232,9 +250,12 @@ class TimeLimitSearch:
                 reference = f"reference {r:.2f} s ({ratio:.1f}×)"
                 ratios.append((ratio, seed, inp))
             if len(rows) < 5:
-                rows.append(
-                    f"- seed {seed}: {len(inp.encode())} bytes, solution {w:.2f} s, {reference}"
+                solution = (
+                    f"solution hit the limit at {w:.2f} s (TL not confirmed on reruns)"
+                    if seed in cut
+                    else f"solution {w:.2f} s"
                 )
+                rows.append(f"- seed {seed}: {len(inp.encode())} bytes, {solution}, {reference}")
         diagnosis, sample = "", "(no valid input)"
         if timed:
             inp = timed[0][3]
