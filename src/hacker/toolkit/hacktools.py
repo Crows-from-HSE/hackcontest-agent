@@ -149,6 +149,15 @@ def split_total(
     raise ValueError(f"unknown kind {kind!r}")
 
 
+def gray_xor_steps(bits: Sequence[int], steps: int) -> list[int]:
+    """Single-bit changes whose prefix XORs, including zero, are all distinct."""
+    if len(set(bits)) != len(bits) or any(bit < 0 for bit in bits):
+        raise ValueError("bit positions must be distinct and nonnegative")
+    if not 0 <= steps < (1 << len(bits)):
+        raise ValueError("too many steps for these bit positions")
+    return [1 << bits[(i & -i).bit_length() - 1] for i in range(1, steps + 1)]
+
+
 def bit_values(n: int, bits: int, kind: str, seed: int = 0) -> list[int]:
     """n values below 2**bits with a bit pattern: "all_ones" (2**bits-1), "powers" (single
     bits), "high_bit" (top bit set, rest random), "dense" (random with many bits set),
