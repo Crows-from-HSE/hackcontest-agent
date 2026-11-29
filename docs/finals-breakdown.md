@@ -70,9 +70,9 @@
 
 | Файл | Что | Автор |
 |---|---|---|
-| `src/hacker/analysis.py` | `checker.py` человека главнее автоматической проверки, даже если spec счёл ответ единственным | Claude |
-| `src/hacker/strategies/basic.py` | `max`: каждый максимальный тест ещё и с массивами sorted / sorted-desc / equal (`array_shapes`) | Claude |
-| `src/hacker/strategies/llm.py`, `prompts.py`, `strategies/__init__.py`, `ladder.py` | новая стратегия `tl-search`: модель пишет генератор `gen.py <seed>` вариантов медленной структуры, агент гоняет 12 сидов, возвращает время лучшего; добавлена в ступень 3 | Claude |
+| `src/hacker/analysis.py` | `checker.py` человека главнее автоматической проверки, даже если spec счёл ответ единственным | команда |
+| `src/hacker/strategies/basic.py` | `max`: каждый максимальный тест ещё и с массивами sorted / sorted-desc / equal (`array_shapes`) | команда |
+| `src/hacker/strategies/llm.py`, `prompts.py`, `strategies/__init__.py`, `ladder.py` | новая стратегия `tl-search`: модель пишет генератор `gen.py <seed>` вариантов медленной структуры, агент гоняет 12 сидов, возвращает время лучшего; добавлена в ступень 3 | команда |
 | `src/hacker/prompts.py` (`TL_ATTACK`) | три подсказки: отсечение по условию, фиксированный сид RNG, trie с игнорируемыми битами | после засчитанных посылок, выведены из 5-1/5-2/5-3 |
 | `tests/test_agent.py` | проверка, что подсказки доходят до модели | команда |
 

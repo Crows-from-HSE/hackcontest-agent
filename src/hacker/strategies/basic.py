@@ -175,6 +175,8 @@ def array_shapes(test: str | None) -> list[tuple[str, str]]:
             new[i] = " ".join(map(str, vals))
         out.append((shape, "\n".join(new) + "\n"))
     return out
+
+
 _MAGNITUDE = re.compile(r"10\s*\^\s*\{?\s*(\d+)\s*\}?|(\d+)\s*[⋅·*]\s*10\s*\^\s*\{?\s*(\d+)")
 
 
