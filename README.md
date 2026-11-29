@@ -30,7 +30,7 @@ hacker run --client client.py --only 3 --time-limit 6     # одна задач�
 hacker run --client client.py --only 1,2,5          # несколько задач
 ```
 
-Без установки пакета: `PYTHONPATH=src python -m hacker.cli run --client client.py`.
+Без установки пакета (нужны только `openai` и `python-dotenv`): `pip install openai python-dotenv && PYTHONPATH=src python -m hacker.cli run --client client.py`.
 
 Что делает `hacker run`:
 
